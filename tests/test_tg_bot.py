@@ -2,7 +2,7 @@
 
 We cover only deterministic functions: @helpbot parsing, attachment extension
 detection, sending with retries, attachment routing. We import the needed
-modules from the claude_tg_bot package.
+modules from the pocket_agent package.
 """
 
 import asyncio
@@ -17,7 +17,7 @@ from types import SimpleNamespace
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import handlers, attach, reply, sandbox  # noqa: E402
+from pocket_agent import handlers, attach, reply, sandbox  # noqa: E402
 
 
 class TestAgentParsing(unittest.TestCase):

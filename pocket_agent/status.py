@@ -54,12 +54,12 @@ class _StatusFilter(logging.Handler):
 
     def emit(self, record: logging.LogRecord) -> None:
         name = record.name
-        if name == "claude_tg_bot":
-            # Our own diagnostic log lines ("Claude launch finished with code
+        if name == "pocket_agent":
+            # Our own diagnostic log lines ("agent launch finished with code
             # ...", "Model unavailable ...") belong in the log FILE (--log), not
             # on the console — otherwise they wrap and shred the status block.
             # Their handler/file was already consulted along the chain; dropping
-            # here keeps the console clean. (They still reach claude_tg_bot's own
+            # here keeps the console clean. (They still reach pocket_agent's own
             # FileHandler when logging is enabled.)
             return
         if name.startswith("pyrogram"):
@@ -99,9 +99,9 @@ class _StatusFilter(logging.Handler):
             self._last_error_ts = time.time()
         # Mirror to the log file (if logging is enabled) — these are Pyrogram
         # errors (connection/retries), important for diagnostics. Only write it
-        # if claude_tg_bot actually has a handler; otherwise the logging module
+        # if pocket_agent actually has a handler; otherwise the logging module
         # would emit a "No handlers could be found" warning to stderr.
-        bot_log = logging.getLogger("claude_tg_bot")
+        bot_log = logging.getLogger("pocket_agent")
         if bot_log.handlers:
             bot_log.log(record.levelno, msg)
 
@@ -112,7 +112,7 @@ class _StatusFilter(logging.Handler):
 
 _STATUS_FILTER = _StatusFilter()
 
-# A Claude launch error (model/wrapper went down): stored separately from the
+# A agent launch error (model/wrapper went down): stored separately from the
 # pyrogram logs (those are about the Telegram connection). Written from
 # _run_and_reply on a nonzero exit_code or error-like text, read by _status_loop.
 # This way the console shows ❌ on a model drop too, not only on a network break.
@@ -526,7 +526,7 @@ async def _status_loop(stop: asyncio.Event) -> None:
     await asyncio.sleep(0.2)  # give pyrogram a moment to start logging
     while not stop.is_set():
         # Merge two error sources: the Telegram connection (pyrogram logs) and
-        # a model/wrapper drop (Claude launch). Take the more recent one.
+        # a model/wrapper drop (agent launch). Take the more recent one.
         pg_err, pg_ts = _STATUS_FILTER.snapshot()
         run_err, run_ts = _snapshot_run_error()
         if run_err and (not pg_err or run_ts >= pg_ts):
@@ -540,7 +540,7 @@ async def _status_loop(stop: asyncio.Event) -> None:
             ok_since = time.time()
         prev_err = err_active
         # The last error is always shown (if any) — a pyrogram error is tidied via
-        # _friendly (text about network/Telegram), a Claude launch error is shown
+        # _friendly (text about network/Telegram), a agent launch error is shown
         # as-is (it is not about the Telegram connection).
         if last_err:
             if run_err and last_err == run_err:

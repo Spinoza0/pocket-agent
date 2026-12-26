@@ -4,7 +4,7 @@ import asyncio
 import unittest
 from unittest.mock import AsyncMock
 
-from claude_tg_bot.reply import _split_text, _mask_cwd
+from pocket_agent.reply import _split_text, _mask_cwd
 
 
 class TestMaskCwd(unittest.TestCase):
@@ -14,10 +14,10 @@ class TestMaskCwd(unittest.TestCase):
     PROJ = "test"
 
     def test_file_path_hidden_to_relative(self):
-        text = f"Save ok: {self.CWD}/.claude_tg_bot_attach/a.ogg"
+        text = f"Save ok: {self.CWD}/.pocket_agent_attach/a.ogg"
         self.assertEqual(
             _mask_cwd(text, self.CWD),
-            "Save ok: /.claude_tg_bot_attach/a.ogg",
+            "Save ok: /.pocket_agent_attach/a.ogg",
         )
 
     def test_double_slash_avoided_on_consecutive(self):
@@ -45,13 +45,13 @@ class TestMaskCwd(unittest.TestCase):
 
     def test_show_name_keeps_project_in_under_path(self):
         self.assertEqual(
-            _mask_cwd(f"save {self.CWD}/.claude_tg_bot_attach/a.ogg", self.CWD, show_name=True),
-            f"save /{self.PROJ}/.claude_tg_bot_attach/a.ogg",
+            _mask_cwd(f"save {self.CWD}/.pocket_agent_attach/a.ogg", self.CWD, show_name=True),
+            f"save /{self.PROJ}/.pocket_agent_attach/a.ogg",
         )
 
     def test_other_roots_untouched(self):
-        out = _mask_cwd("root is /Users/ivan/.claude-tg-bot/sandbox", self.CWD)
-        self.assertIn("/Users/ivan/.claude-tg-bot/sandbox", out)
+        out = _mask_cwd("root is /Users/ivan/.pocket-agent/sandbox", self.CWD)
+        self.assertIn("/Users/ivan/.pocket-agent/sandbox", out)
 
     def test_no_match_passthrough(self):
         text = "no path here"
@@ -64,7 +64,7 @@ class TestMaskCwd(unittest.TestCase):
     def test_reply_masks_active_cwd_globally(self):
         # _reply hides the active working dir even when `cwd` is not passed: the
         # handlers set it via set_active_cwd for the message being processed.
-        import claude_tg_bot.reply as rp
+        import pocket_agent.reply as rp
         rp.set_active_cwd(self.CWD)
         try:
             message = AsyncMock()

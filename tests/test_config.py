@@ -9,8 +9,8 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-import claude_tg_bot  # noqa: E402
-from claude_tg_bot import config  # noqa: E402
+import pocket_agent  # noqa: E402
+from pocket_agent import config  # noqa: E402
 
 
 class TestVersion(unittest.TestCase):
@@ -23,7 +23,7 @@ class TestVersion(unittest.TestCase):
         self.assertEqual(len(parts), 3, f"not semver: {config.BOT_VERSION!r}")
 
     def test_init_version_matches(self):
-        self.assertEqual(claude_tg_bot.__version__, config.BOT_VERSION)
+        self.assertEqual(pocket_agent.__version__, config.BOT_VERSION)
 
 
 class TestFindConfigEnv(unittest.TestCase):
@@ -31,7 +31,7 @@ class TestFindConfigEnv(unittest.TestCase):
 
     def test_first_existing_wins(self):
         home = Path(tempfile.mkdtemp())
-        agent_dir = home / ".claude-tg-bot"
+        agent_dir = home / ".pocket-agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         project_dir = Path(tempfile.mkdtemp())
         (agent_dir / "config.env").write_text("X=1\n")
@@ -41,7 +41,7 @@ class TestFindConfigEnv(unittest.TestCase):
 
     def test_absent_returns_none(self):
         home = Path(tempfile.mkdtemp())
-        agent_dir = home / ".claude-tg-bot"
+        agent_dir = home / ".pocket-agent"
         agent_dir.mkdir(parents=True, exist_ok=True)
         found = config._find_config_env([agent_dir / "config.env"])
         self.assertIsNone(found)
@@ -57,8 +57,8 @@ class TestBuildClientProxy(unittest.TestCase):
             import pyrogram  # noqa: F401
         except ImportError:
             self.skipTest("pyrogram/kurigram not installed in this interpreter")
-        from claude_tg_bot import config
-        from claude_tg_bot.client import _build_client
+        from pocket_agent import config
+        from pocket_agent.client import _build_client
 
         self._config = config
         self._build_client = _build_client
@@ -127,5 +127,5 @@ class TestAttachmentPrompt(unittest.TestCase):
             self.assertNotIn(token, self.PROMPT, f"prompt must be platform-neutral, no '{token}'")
 
     def test_relative_path_required(self):
-        self.assertIn(".claude_tg_bot_attach", self.PROMPT)
+        self.assertIn(".pocket_agent_attach", self.PROMPT)
         self.assertIn("[FILE:", self.PROMPT)

@@ -1,7 +1,7 @@
 """Attachment handling: type detection, size, deletion, textual descriptions.
 
 Only pure functions over files and attachment objects. The attachment handlers
-(on_photo/on_video etc.) live in handlers.py because they launch Claude.
+(on_photo/on_video etc.) live in handlers.py because they launch the agent.
 """
 
 import shutil
@@ -31,7 +31,7 @@ _MIME_EXT = {
 
 
 def _attach_ext(att) -> str:
-    """Extension for a downloaded attachment (Claude infers its type from it).
+    """Extension for a downloaded attachment (the agent infers its type from it).
 
     Priority: extension from file_name (if any) → else from mime_type →
     else the ".bin" default. Voice has no file_name, so its mime_type is used.
@@ -184,7 +184,7 @@ def _textual_attach_prompt(message) -> "str | None":
     """Build a textual description for file-less attachments (poll/geo/contact).
 
     Returns a ready prompt or None if the type is not a textual attachment. Needed so
-    claude understands what the user sent and answers to the point.
+    the agent understands what the user sent and answers to the point.
     """
     g = getattr
     poll = g(message, "poll", None)

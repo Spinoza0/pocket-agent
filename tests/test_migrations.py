@@ -1,4 +1,4 @@
-"""Unit tests for config.env migrations (claude_tg_bot/migrations.py)."""
+"""Unit tests for config.env migrations (pocket_agent/migrations.py)."""
 
 import os
 import sys
@@ -10,7 +10,7 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-import claude_tg_bot.migrations as mig  # noqa: E402
+import pocket_agent.migrations as mig  # noqa: E402
 
 
 class TestMigrations(unittest.TestCase):

@@ -3,7 +3,7 @@
 import unittest
 from unittest import mock
 
-from claude_tg_bot.setup import BOT_LANG_CHOICES, DEFAULT_CHOICES, GROUPS, _ask, _reserved_collision, _sanitize, _strip_inline_comment
+from pocket_agent.setup import BOT_LANG_CHOICES, DEFAULT_CHOICES, GROUPS, _ask, _reserved_collision, _sanitize, _strip_inline_comment
 
 
 class TestGroupRequired(unittest.TestCase):
@@ -42,7 +42,7 @@ class TestBehaviorFlags(unittest.TestCase):
 
     def test_flags_in_groups(self):
         group_keys = {k for g in GROUPS for k, _r, _d, _h in g[1]}
-        for key in ("KEEP_AWAKE", "AUTO_DELETE_ATTACH", "DELETE_MODE", "CLAUDE_PERMISSION_MODE"):
+        for key in ("KEEP_AWAKE", "AUTO_DELETE_ATTACH", "DELETE_MODE", "AGENT_PERMISSION_MODE"):
             self.assertIn(key, group_keys)
 
     def test_every_choice_setting_has_choices(self):

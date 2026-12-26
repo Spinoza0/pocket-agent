@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import handlers  # noqa: E402
+from pocket_agent import handlers  # noqa: E402
 
 
 def _msg(text=None, caption=None, photo=None, video=None, video_note=None,

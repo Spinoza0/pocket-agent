@@ -1,8 +1,8 @@
-"""Bot process management: single-instance, registry of launched Claude.
+"""Bot process management: single-instance, registry of launched the agent.
 
 - Protection against two instances (one .session / SQLite) — process scanning
   plus an atomic lock file.
-- Registry of Claude pid-groups launched BY THIS bot (_bot_proc_pids) and
+- Registry of the agent pid-groups launched BY THIS bot (_bot_proc_pids) and
   background asyncio tasks (_active_tasks) — for the /kill command.
 """
 
@@ -15,14 +15,14 @@ from pathlib import Path
 
 from . import i18n
 
-# Marker of a bot launch: the package starts as `python -m claude_tg_bot` (or
-# via claude_tg_bot/__main__.py). By it we find ourselves in the process list.
-_BOT_MODULE = "claude_tg_bot"
+# Marker of a bot launch: the package starts as `python -m pocket_agent` (or
+# via pocket_agent/__main__.py). By it we find ourselves in the process list.
+_BOT_MODULE = "pocket_agent"
 
 # Lock file to neutralize a RACE when two instances start nearly simultaneously.
 # Created atomically (O_CREAT|O_EXCL) and removed after 2 seconds, so it does not
 # accumulate junk on disk. After it expires, the process check carries the guard.
-_LOCK_FILE = Path(__file__).resolve().parent.parent / "claude-tg-bot.lock"
+_LOCK_FILE = Path(__file__).resolve().parent.parent / "pocket-agent.lock"
 
 
 def _get_bot_pids() -> list[int]:
@@ -30,7 +30,7 @@ def _get_bot_pids() -> list[int]:
 
     We scan `ps` over the whole system (not only children) to catch a bot started
     from any terminal/session. We match the actual package launch by a python
-    interpreter (`python -m claude_tg_bot` or a path to __main__.py), not any
+    interpreter (`python -m pocket_agent` or a path to __main__.py), not any
     mention in a shell command line (otherwise zsh/bash wrappers with
     `source`/heredoc produce false positives). We exclude ourselves.
     """
@@ -44,8 +44,8 @@ def _get_bot_pids() -> list[int]:
     my_pid = os.getpid()
     pids: list[int] = []
     # Match ONLY a genuine bot process whose argv starts with a python
-    # interpreter and runs `python -m claude_tg_bot` (or a path to __main__.py).
-    # This excludes wrapper processes (caffeinate -i -m python -m claude_tg_bot,
+    # interpreter and runs `python -m pocket_agent` (or a path to __main__.py).
+    # This excludes wrapper processes (caffeinate -i -m python -m pocket_agent,
     # zsh/bash -c "...") that merely contain the substrings: their first token is
     # not python, so they are not the bot and must not be "our other instance".
     for line in out.splitlines():
@@ -160,12 +160,12 @@ def acquire_single_instance() -> bool:
     return True
 
 
-# pid-groups of claude clusters LAUNCHED BY THIS BOT. Needed by /kill to kill
-# only our own hung sessions, not every claude on the system.
-# Maintained in run_claude via the proc_registry param (add on spawn / discard on exit).
+# pid-groups of agent clusters LAUNCHED BY THIS BOT. Needed by /kill to kill
+# only our own hung sessions, not every the agent on the system.
+# Maintained in run_agent via the proc_registry param (add on spawn / discard on exit).
 _bot_proc_pids: set[int] = set()
 
-# Background asyncio tasks (claude calls). Kept so /kill can cancel them.
+# Background asyncio tasks (agent calls). Kept so /kill can cancel them.
 _active_tasks: set["asyncio.Task"] = set()
 
 
@@ -182,10 +182,10 @@ def _count_group(gid: int) -> int:
 
 
 def kill_bot_procs() -> tuple[int, list[str]]:
-    """Kill all hung claude clusters launched by this bot.
+    """Kill all hung agent clusters launched by this bot.
 
     Works ONLY over the _bot_proc_pids registry (the pid groups the bot itself
-    registered in run_claude), so foreign/manual claude sessions are untouched.
+    registered in run_agent), so foreign/manual agent sessions are untouched.
     Returns (how many PROCESSES were closed, list of errors).
     """
     killed = 0
@@ -216,7 +216,7 @@ def kill_bot_procs() -> tuple[int, list[str]]:
 def _start_bg(coro):
     """Run a coroutine as a background task and remember it for cancel via /kill.
 
-    Keep a reference to the task so /kill can abort a hung claude call.
+    Keep a reference to the task so /kill can abort a hung the agent call.
     On completion the task removes itself from _active_tasks.
     """
     task = asyncio.get_running_loop().create_task(coro)

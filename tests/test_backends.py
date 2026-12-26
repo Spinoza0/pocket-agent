@@ -1,0 +1,308 @@
+"""Unit tests for backends.py: building the launch command and parsing output
+for each agent backend (claude and opencode)."""
+
+import shlex
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(PROJECT_ROOT))
+
+from pocket_agent import config  # noqa: E402
+from pocket_agent.backends import (  # noqa: E402
+    build_command,
+    find_latest_session,
+    parse_output,
+)
+
+
+class TestHumanResult(unittest.TestCase):
+    """Parsing Claude's stream-json output into a human-readable result."""
+
+    def test_empty_input(self):
+        res = parse_output([])
+        self.assertEqual(res.text, "")
+        self.assertEqual(res.exit_code, 0)
+
+    def test_collects_assistant_text(self):
+        lines = [
+            '{"type":"system","subtype":"init","session_id":"s1"}',
+            '{"type":"assistant","message":{"content":[{"type":"text","text":"Hello"}]}}',
+            '{"type":"assistant","message":{"content":[{"type":"text","text":" world"}]}}',
+            '{"type":"result","result":"Hello world","session_id":"s1","is_error":0}',
+        ]
+        res = parse_output(lines)
+        self.assertEqual(res.text, "Hello\n\n world")
+        self.assertEqual(res.session_id, "s1")
+        self.assertEqual(res.exit_code, 0)
+
+    def test_tracks_tool_use_names(self):
+        lines = [
+            '{"type":"assistant","message":{"content":[{"type":"tool_use","name":"Bash"}]}}',
+            '{"type":"result","result":"","is_error":0}',
+        ]
+        res = parse_output(lines)
+        self.assertIn("Bash", res.tools)
+
+    def test_users_and_non_text_blocks_ignored(self):
+        lines = [
+            '{"type":"user","message":{"content":[{"type":"text","text":"not shown"}]}}',
+            '{"type":"assistant","message":{"content":[{"type":"thinking","thinking":"x"}]}}',
+            '{"type":"result","result":"final","is_error":0}',
+        ]
+        res = parse_output(lines)
+        # "not shown" (user tool_result) and "x" (thinking) are not added.
+        self.assertEqual(res.text, "final")
+
+    def test_error_result_sets_exit_code_and_falls_back(self):
+        lines = [
+            '{"type":"result","is_error":1}',
+        ]
+        res = parse_output(lines)
+        self.assertEqual(res.exit_code, 1)
+
+    def test_non_json_lines_skipped(self):
+        res = parse_output(["not json", "also not json", '{"type":"result","result":"ok"', "junk"])
+        # The "result":"ok" line is malformed (unclosed) so it is skipped too.
+        self.assertEqual(res.text, "")
+
+
+class TestBuildCommand(unittest.TestCase):
+    """Building the argv for Claude."""
+
+    def test_basic_command(self):
+        cmd = build_command("test prompt", Path("/tmp"), None)
+        self.assertEqual(cmd[0], config.AGENT_COMMAND)
+        self.assertIn("--print", cmd)
+        self.assertIn("test prompt", cmd)
+        self.assertIn("--output-format", cmd)
+        self.assertIn("stream-json", cmd)
+        self.assertIn("--permission-mode", cmd)
+        self.assertIn(config.AGENT_PERMISSION_MODE, cmd)
+
+    def test_resume_with_id(self):
+        cmd = build_command("prompt", Path("/tmp"), resume_session_id="abc-123")
+        idx = cmd.index("--resume")
+        self.assertEqual(cmd[idx + 1], "abc-123")
+
+    def test_no_resume_without_id(self):
+        cmd = build_command("prompt", Path("/tmp"))
+        self.assertNotIn("--resume", cmd)
+
+    def test_command_args_appended_when_configured(self):
+        cmd = build_command("prompt", Path("/tmp"), None)
+        extra = shlex.split(config.COMMAND_ARGS)
+        if extra:
+            for arg in extra:
+                self.assertIn(arg, cmd)
+
+    def test_system_prompt_added_when_set(self):
+        cmd = build_command("prompt", Path("/tmp"), None)
+        if config.AGENT_SYSTEM_PROMPT or config.ATTACHMENT_SYSTEM_PROMPT or config.AGENT_GENDER:
+            # All system prompts are merged into ONE append flag — the CLI keeps
+            # only the last --append-system-prompt and drops the earlier ones.
+            self.assertEqual(cmd.count("--append-system-prompt"), 1)
+            joined = cmd[cmd.index("--append-system-prompt") + 1]
+            if config.AGENT_SYSTEM_PROMPT:
+                self.assertIn(config.AGENT_SYSTEM_PROMPT, joined)
+            if config.ATTACHMENT_SYSTEM_PROMPT:
+                self.assertIn(config.ATTACHMENT_SYSTEM_PROMPT, joined)
+        else:
+            self.assertNotIn("--append-system-prompt", cmd)
+
+    def test_command_args_override(self):
+        # command_args overrides the base set (model switch): passed instead of
+        # config.COMMAND_ARGS.
+        alt = "--provider openai-compatible --model other"
+        cmd = build_command("prompt", Path("/tmp"), None, command_args=alt)
+        self.assertIn("--provider", cmd)
+        self.assertIn("other", cmd)
+
+    def test_command_args_default_is_base(self):
+        # Without an argument — the base config.COMMAND_ARGS are used.
+        cmd = build_command("prompt", Path("/tmp"), None)
+        for a in shlex.split(config.COMMAND_ARGS):
+            self.assertIn(a, cmd)
+
+
+class TestOpencodeBuildCommand(unittest.TestCase):
+    """Building the argv for `opencode run` (AGENT_BACKEND=opencode)."""
+
+    def setUp(self):
+        from unittest.mock import patch
+        self._patches = [
+            patch.object(config, "AGENT_BACKEND", "opencode"),
+            patch.object(config, "AGENT_COMMAND", "opencode"),
+            patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "AGENT_GENDER", ""),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+
+    def test_basic_command(self):
+        cmd = build_command("test prompt", Path("/tmp"))
+        self.assertEqual(cmd[0], "opencode")
+        self.assertIn("run", cmd)
+        self.assertIn("--format", cmd)
+        self.assertIn("json", cmd)
+        self.assertIn("--auto", cmd)
+        self.assertIn("test prompt", cmd)
+
+    def test_resume_with_session_id(self):
+        cmd = build_command("prompt", Path("/tmp"), resume_session_id="ses_1")
+        idx = cmd.index("--session")
+        self.assertEqual(cmd[idx + 1], "ses_1")
+
+    def test_no_session_flag_without_id(self):
+        cmd = build_command("prompt", Path("/tmp"))
+        self.assertNotIn("--session", cmd)
+
+    def test_files_passed_via_file_flag(self):
+        cmd = build_command("look", Path("/tmp"), image_paths=[Path("a.png"), Path("b.mp3")])
+        self.assertEqual(cmd.count("--file"), 2)
+        idx = cmd.index("--file")
+        self.assertEqual(cmd[idx + 1], "a.png")
+
+    def test_empty_prompt_with_files_has_no_positional(self):
+        # An empty message is allowed when files are attached — no extra argv.
+        cmd = build_command("", Path("/tmp"), image_paths=[Path("a.png")])
+        self.assertIn("--file", cmd)
+        self.assertEqual(cmd[-1], "a.png")
+
+    def test_system_prompt_prepended_to_prompt(self):
+        # opencode run has no system-prompt flag — the system parts travel as a
+        # prefix of the user prompt.
+        with patch.object(config, "AGENT_SYSTEM_PROMPT", "SP"):
+            cmd = build_command("do it", Path("/tmp"))
+        self.assertTrue(cmd[-1].startswith("SP\n\n"))
+        self.assertTrue(cmd[-1].endswith("do it"))
+
+    def test_command_args_override(self):
+        cmd = build_command("prompt", Path("/tmp"), None,
+                            command_args="-m provider/model")
+        self.assertIn("-m", cmd)
+        self.assertIn("provider/model", cmd)
+
+
+class TestOpencodeParse(unittest.TestCase):
+    """Parsing the `--format json` event stream."""
+
+    def setUp(self):
+        from unittest.mock import patch
+        self._p = patch.object(config, "AGENT_BACKEND", "opencode")
+        self._p.start()
+
+    def tearDown(self):
+        self._p.stop()
+
+    def test_collects_text_and_session_id(self):
+        lines = [
+            '{"type":"step_start","sessionID":"ses_1","part":{"type":"step-start"}}',
+            '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"Hello"}}',
+            '{"type":"step_finish","sessionID":"ses_1","part":{"type":"step-finish","reason":"stop"}}',
+        ]
+        res = parse_output(lines)
+        self.assertEqual(res.text, "Hello")
+        self.assertEqual(res.session_id, "ses_1")
+        self.assertEqual(res.exit_code, 0)
+
+    def test_tool_parts_tracked(self):
+        lines = [
+            '{"type":"tool","sessionID":"ses_1","part":{"type":"tool","tool":"bash"}}',
+        ]
+        res = parse_output(lines)
+        self.assertIn("bash", res.tools)
+
+    def test_non_json_skipped(self):
+        res = parse_output(["not json", '{"type":"text","sessionID":"s","part":{"type":"text","text":"ok"}}', "junk"])
+        self.assertEqual(res.text, "ok")
+        self.assertEqual(res.session_id, "s")
+
+    def test_empty_input(self):
+        res = parse_output([])
+        self.assertEqual(res.text, "")
+        self.assertEqual(res.session_id, "")
+
+
+class TestOpencodeLatestSession(unittest.TestCase):
+    """find_latest_session for opencode reads `session list` output."""
+
+    def setUp(self):
+        from unittest.mock import patch
+        self._p = patch.object(config, "AGENT_BACKEND", "opencode")
+        self._p.start()
+
+    def tearDown(self):
+        self._p.stop()
+
+    def _fake_run(self, stdout="[]", returncode=0, side_effect=None):
+        from unittest.mock import patch, MagicMock
+        proc = MagicMock()
+        proc.returncode = returncode
+        proc.stdout = stdout
+        if side_effect:
+            return patch("pocket_agent.backends.subprocess.run", side_effect=side_effect)
+        return patch("pocket_agent.backends.subprocess.run", return_value=proc)
+
+    def test_returns_newest_id(self):
+        stdout = '[{"id":"ses_new","title":"t"},{"id":"ses_old"}]'
+        with self._fake_run(stdout=stdout):
+            self.assertEqual(find_latest_session(Path("/tmp")), "ses_new")
+
+    def test_no_sessions_none(self):
+        with self._fake_run(stdout="[]"):
+            self.assertIsNone(find_latest_session(Path("/tmp")))
+
+    def test_command_failure_none(self):
+        with self._fake_run(stdout="", returncode=1):
+            self.assertIsNone(find_latest_session(Path("/tmp")))
+
+    def test_spawn_error_none(self):
+        with self._fake_run(side_effect=OSError("no opencode")):
+            self.assertIsNone(find_latest_session(Path("/tmp")))
+
+    def test_uses_session_list_command(self):
+        with self._fake_run(stdout="[]") as mocked:
+            with patch.object(config, "AGENT_COMMAND", "opencode"):
+                find_latest_session(Path("/tmp"))
+        argv = mocked.call_args[0][0]
+        self.assertEqual(argv, ["opencode", "session", "list", "--format", "json", "-n", "1"])
+
+
+class TestHandleClear(unittest.TestCase):
+    """/clear: claude resets its own context (None); opencode deletes the session."""
+
+    def test_claude_returns_none(self):
+        from pocket_agent.backends import handle_clear
+        with patch.object(config, "AGENT_BACKEND", "claude"):
+            self.assertIsNone(handle_clear("/clear", Path("/tmp")))
+
+    def test_opencode_clears_and_returns_empty(self):
+        from unittest.mock import patch, MagicMock
+        from pocket_agent.backends import handle_clear
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.stdout = '[{"id":"ses_1"}]'
+        with patch.object(config, "AGENT_BACKEND", "opencode"), \
+             patch.object(config, "AGENT_COMMAND", "opencode"), \
+             patch("pocket_agent.backends.subprocess.run", return_value=proc) as mocked:
+            res = handle_clear("/clear", Path("/tmp"))
+        self.assertEqual(res.text, "")
+        argv = mocked.call_args[0][0]
+        self.assertEqual(argv, ["opencode", "session", "delete", "ses_1"])
+
+    def test_opencode_other_prompt_returns_none(self):
+        from pocket_agent.backends import handle_clear
+        with patch.object(config, "AGENT_BACKEND", "opencode"):
+            self.assertIsNone(handle_clear("do something", Path("/tmp")))
+
+
+if __name__ == "__main__":
+    unittest.main()

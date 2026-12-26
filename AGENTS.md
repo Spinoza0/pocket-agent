@@ -1,4 +1,4 @@
-# AGENTS.md — rules for working with the claude-tg-bot repository
+# AGENTS.md — rules for working with the pocket-agent repository
 
 This file is the mandatory instructions for AI agents (Claude and others) working
 with the project. The main goal: **never let secrets leak into the repository's
@@ -28,7 +28,7 @@ This project holds real data that must not be committed:
 | File / data | What it is | Status |
 |---|---|---|
 | `config.env` | Real settings: API_ID, API_HASH, PHONE, **PROXY (secret)**, ALLOWED_USERS | ❌ Do NOT commit |
-| `claude-tg-bot.session` | MTProto-client authorization (Telegram login) | ❌ Do NOT commit |
+| `pocket-agent.session` | MTProto-client authorization (Telegram login) | ❌ Do NOT commit |
 | `state.json` | User session state | ❌ Do NOT commit |
 | `PROXY` secret | Access key to the Telegram proxy | ❌ NEVER publish |
 
@@ -42,7 +42,7 @@ or your path.
 `git add -A` stages the whole working directory and can accidentally add
 `config.env`, `.session`, logs. Instead add **specific files**:
 ```bash
-git add claude_tg_bot/ tests/ lib/ README.md AGENTS.md claude-tg-bot.sh setup.sh config.env.example requirements.txt
+git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent.sh setup.sh config.env.example requirements.txt
 ```
 
 ### 2. Before every commit — check what is staged
@@ -99,12 +99,13 @@ not copy the PROXY/secret value into chat, messages, or documentation.
 
 ## What may be committed
 
-- Source code: the whole `claude_tg_bot/` package (modules: `config`, `client`,
+- Source code: the whole `pocket_agent/` package (modules: `config`, `client`,
   `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
-  `process`, `retry`, `runner`, `sessions`, `setup`, `log`, `version`, `__main__`)
-- Scripts: `claude-tg-bot.sh` (launch), `setup.sh` (setup) — both use the shared
+  `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
+  `version`, `__main__`)
+- Scripts: `pocket-agent.sh` (launch), `setup.sh` (setup) — both use the shared
   bash module `lib/env.sh` (Python choice + venv + dependencies).
-- Launch: `claude-tg-bot.sh`; setup: `setup.sh`
+- Launch: `pocket-agent.sh`; setup: `setup.sh`
 - Config example: `config.env.example` (fakes only!)
 - Docs: `README.md`, `AGENTS.md`
 - `requirements.txt`, `.gitignore`
@@ -130,7 +131,7 @@ If it prints "❗ SECRET IN INDEX" — do NOT push. Remove the file from the ind
 ## Release rules
 
 The version number **must be updated in the code** — it is shown to the user in
-`/help` and `/status`. Source of truth — `claude_tg_bot/version.py: BOT_VERSION`
+`/help` and `/status`. Source of truth — `pocket_agent/version.py: BOT_VERSION`
 (imported into `config` and `__init__.__version__`). Don't forget to change it.
 
 ### Version bump on every merged PR
@@ -150,7 +151,7 @@ bumped `main` does not automatically get a tag/release on every merge.
 ### Release steps
 
 1. **Update the version in code**: bump `BOT_VERSION` in
-   `claude_tg_bot/version.py` to the target number (e.g. `0.3.0` → `0.4.0`).
+   `pocket_agent/version.py` to the target number (e.g. `0.3.0` → `0.4.0`).
    `config` and `__init__.__version__` take the value automatically — no need
    to edit them.
 
@@ -164,7 +165,7 @@ bumped `main` does not automatically get a tag/release on every merge.
    `ModuleNotFoundError: pyrogram`. Tests must pass; if they fail, fix them
    before the release:
    ```bash
-   cd ~/StudioProjects/scripts/claude-tg-bot
+   cd ~/StudioProjects/scripts/pocket-agent
    .venv/bin/python -m unittest discover -s tests -v
    ```
    If you've added new logic — cover it with a test before the release.
@@ -186,10 +187,10 @@ bumped `main` does not automatically get a tag/release on every merge.
    changelog (what was added/changed relative to the previous tag).
 
 8. **Update the Homebrew formula** (automatic, no reminder): the
-   `claude-tg-bot` formula lives in the separate tap repo
-   `Spinoza0/homebrew-tap` (`Formula/claude-tg-bot.rb`). On every released tag
+   `pocket-agent` formula lives in the separate tap repo
+   `Spinoza0/homebrew-tap` (`Formula/pocket-agent.rb`). On every released tag
    bump the formula's `version` `url` and `sha256` to the new tag archive (no
-   manual edit by the user). `brew install Spinoza0/tap/claude-tg-bot` must
+   manual edit by the user). `brew install Spinoza0/tap/pocket-agent` must
    always resolve to the latest release. Update the tap before/while releasing
    the new tag; commit the formula change in the tap repo.
 
@@ -197,7 +198,7 @@ bumped `main` does not automatically get a tag/release on every merge.
 
 - **Semver**: `MAJOR.MINOR.PATCH`.
   - `PATCH` — bug fixes and minor tweaks (e.g. answer format).
-  - `MINOR` — new features (e.g. `CLAUDE_PERMISSION_MODE`, `SANDBOX_COMMAND`).
+  - `MINOR` — new features (e.g. `AGENT_PERMISSION_MODE`, `SANDBOX_COMMAND`).
   - `MAJOR` — breaking changes.
 - **`BOT_VERSION`** is written **without `v`** (`0.3.0`), and the **tag — with `v`** (`v0.3.0`).
 - `__version__` in `__init__.py` is NOT edited by hand — it reads `version.BOT_VERSION`.
@@ -213,7 +214,8 @@ Telegram/shell:
 - config parsing & validation, `/config` editable keys, version;
 - command dispatch (`on_command`), message routing (`on_all_message`,
   `on_sandbox`, `_handle_attachment`);
-- JSON output parsing (`_human_result`), attachment markers, reply context,
+- JSON output parsing (`backends.parse_output`), launch-command building
+  (`backends.build_command`), attachment markers, reply context,
   text split, path masking;
 - access control, anti-loop register, retry backoff.
 
@@ -222,7 +224,7 @@ Telegram/shell:
 that mocks away `pyrogram` may silently pass while the real code breaks.
 
 **What we DON'T unit-test** (deliberately, no fragile mocks): the integration /
-lifecycle code that talks to the outside world — `run_claude` (subprocess +
+lifecycle code that talks to the outside world — `run_agent` (subprocess +
 streams), `client.main()` (MTProto connection, handler registration, shutdown),
 `process._kill_group` / `_start_bg` (real processes, asyncio tasks), the
 **interactive terminal** `setup`, and the `__main__` entry point. These are
@@ -239,6 +241,30 @@ subprocess/MTProto/terminal, leave it out and note it — that path is manual.
 ## Technical notes (pitfalls)
 
 Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
+
+### Agent backends (claude / opencode)
+
+- `AGENT_BACKEND` (`claude` | `opencode`, default `claude`) selects the agent.
+  All per-agent logic lives in `backends.py` (argv building, output parsing,
+  session lookup, `/clear`); `runner.py` owns only the subprocess lifecycle.
+  A new agent = a new pair of build/parse functions + a dispatch branch, no
+  changes in handlers/commands.
+- Session continuation is per-agent and works both ways "computer <-> bot":
+  claude sessions are JSONL files in `~/.claude/projects/<slug-cwd>/` (the bot
+  scans them by mtime, `--resume <id>`); opencode sessions live in the shared
+  background-service database (`~/.local/share/opencode/opencode.db`) used by
+  the TUI too (`opencode session list` finds them, `run -s <id>` continues).
+  The two agents do NOT share sessions — only the project's files.
+- opencode specifics: `run --format json --auto` (no terminal — permissions
+  must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
+  `--file`; no system-prompt flag — the system parts are prepended to the user
+  prompt (`backends._system_prompt`); `/clear` deletes the session
+  (`session delete`) because opencode sessions are immutable — `handle_clear`
+  returns an EMPTY result on purpose, and the handlers turn an empty /clear
+  answer into `handlers.clear_done_prompt`.
+- `find_latest_session` for opencode is a SYNCHRONOUS subprocess call inside
+  async code (short, ~15s timeout cap). With `workers=1` this is acceptable;
+  if handlers ever parallelize, move it to a thread.
 
 ### Library — Kurigram, NOT the official Pyrogram
 
@@ -300,24 +326,26 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 ### Project working directory
 
 - `PROJECTS_ROOT` (projects root) — from `config.env`.
-- The specific project (`st.project_root`, where claude runs as `cwd`) —
+- The specific project (`st.project_root`, where the agent runs as `cwd`) —
   selected via `/switch <name>` / `/new <name>` in Telegram.
 - `WORKSPACE_DIR` in `config.env` is **not used** in the code — don't waste time on it.
 
 ### Attachments in replies (marker prompt)
 
 - `ATTACHMENT_SYSTEM_PROMPT` (config) is a **technical instruction for the model**,
-  NOT a user-facing string. It is merged (along with `CLAUDE_SYSTEM_PROMPT` and the
-  gender hint) into a **single** `--append-system-prompt` in `runner._build_command`,
-  and does **not** live in `locale/` (no `en`/`ru` keys) — it stays one default. The
-  CLI keeps only the LAST `--append-system-prompt` and drops earlier ones, so
-  several separate flags would silently lose every prompt but the final.
-- Claude marks a file to send back with a `[FILE: <path>]` line; the bot parses it
+  NOT a user-facing string. It is merged (along with `AGENT_SYSTEM_PROMPT` and the
+  gender hint) into a single system prompt in `backends._system_prompt`, and
+  does **not** live in `locale/` (no `en`/`ru` keys) — it stays one default. The
+  claude backend sends it as ONE `--append-system-prompt` (the CLI keeps only the
+  LAST such flag and drops earlier ones, so several separate flags would silently
+  lose every prompt but the final); the opencode backend has no system-prompt
+  flag and prepends it to the user prompt instead.
+- The agent marks a file to send back with a `[FILE: <path>]` line; the bot parses it
   in `runner.extract_file_markers`, sends the file via `reply._send_attachment`
   (photo/video/voice/audio/document by extension; `.ogg`/`.opus` are sent as a
   voice message via `send_voice`, the rest of the audio as `send_audio`) and hides
   the marker line from the text.
-- Result files go into the working dir's `.claude_tg_bot_attach` subfolder (the
+- Result files go into the working dir's `.pocket_agent_attach` subfolder (the
   same folder as downloaded attachments), so `/clearattach` cleans them. Paths from
   the marker are resolved against the working dir and must NOT escape it
   (`handlers._resolve_attachment_path`).
@@ -327,8 +355,8 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - When the user **replies** to a message, `_run_and_reply` walks the quote chain
   (`reply_context.collect_reply_context`), prepends a `[Reply context]` block
   (author + type + quoted text/caption) to the prompt, and downloads the quoted
-  attachments into the working dir's `.claude_tg_bot_attach` (merged into
-  `image_paths`), so Claude sees both the question and what it refers to.
+  attachments into the working dir's `.pocket_agent_attach` (merged into
+  `image_paths`), so the agent sees both the question and what it refers to.
 - **Anti-loop**: `on_all_message` ignores only messages the bot itself has sent,
   tracked by a register of sent ids (`reply.register_sent` / `is_bot_message`,
   with a 1-hour TTL). In a **userbot** the bot and the owner are the same account,
@@ -339,14 +367,14 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - **Depth**: `reply_context.MAX_QUOTE_DEPTH` (hard-coded) bounds the quote chain;
   `QUOTE_TEXT_MAX_LEN` truncates long quoted text. Both are code constants (no
   config value) — a guard, not a setting.
-- The quote block is data for Claude; the `reply.context_header` key is
+- The quote block is data for the agent; the `reply.context_header` key is
   localized, the type names come from `attach._attach_type_name`.
 
 ## Language of user-facing strings (bilingual)
 
 User-facing strings (bot replies, console output) are **not** hardcoded in
 English in the code. They come from the shared locale files
-(`claude_tg_bot/locale/<lang>.json`), the language being set by `BOT_LANG` in
+(`pocket_agent/locale/<lang>.json`), the language being set by `BOT_LANG` in
 `config.env` (default `en`). Both Python and the bash scripts read the same
 files. When you add a new user-facing message, add both the `en` key (mandatory)
 and the `ru` key (translation) to the locale files — do not inline the string.
@@ -354,7 +382,7 @@ and the `ru` key (translation) to the locale files — do not inline the string.
 The bot language is changed live via the `/config` command (plain message, no
 sandbox codeword), not a dedicated `/lang` command. `/config` only edits the
 "live" settings (see `config.EDITABLE_CONFIG_KEYS`): `BOT_LANG`, `AGENT_GENDER`,
-`SANDBOX_COMMAND` — full names, case-insensitive; any other key is rejected.
-`AGENT_GENDER` (male/female) also adds a gender system-prompt to Claude's call
-(see `runner._gender_prompt`), so it must be kept in sync when the prompt text
-or the locale keys change.
+`SANDBOX_COMMAND`, `AUTH_CODE_MODE` — full names, case-insensitive; any other key
+is rejected. `AGENT_GENDER` (male/female) also adds a gender system-prompt to
+the agent's call (see `backends._gender_prompt`), so it must be kept in sync when
+the prompt text or the locale keys change.

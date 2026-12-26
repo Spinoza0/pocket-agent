@@ -14,7 +14,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import status as st  # noqa: E402
+from pocket_agent import status as st  # noqa: E402
 
 
 def _record(msg: str, level: int = logging.ERROR) -> logging.LogRecord:
@@ -52,7 +52,7 @@ class TestStatusFilter(unittest.TestCase):
         import io
         import sys as _sys
 
-        logging.getLogger("claude_tg_bot").addHandler(
+        logging.getLogger("pocket_agent").addHandler(
             logging.FileHandler("/tmp/_status_test.log", mode="w")
         )
         root = logging.getLogger()
@@ -71,17 +71,17 @@ class TestStatusFilter(unittest.TestCase):
             self.assertNotIn("Connection failed", buf.getvalue())
             err, _ = st._STATUS_FILTER.snapshot()
             self.assertIn("Connection failed", err)
-            # claude_tg_bot diagnostics (launch errors) must not leak to stderr
+            # pocket_agent diagnostics (launch errors) must not leak to stderr
             buf2 = io.StringIO()
             _sys.stderr = buf2
-            logging.getLogger("claude_tg_bot").error(
+            logging.getLogger("pocket_agent").error(
                 "Claude launch finished with code 1: API Error: 502"
             )
             _sys.stderr = real
             self.assertNotIn("Claude launch", buf2.getvalue())
         finally:
             _sys.stderr = real
-            logging.getLogger("claude_tg_bot").handlers.clear()
+            logging.getLogger("pocket_agent").handlers.clear()
             # restore root logging so we don't disturb other tests
             for h in list(root.handlers):
                 root.removeHandler(h)

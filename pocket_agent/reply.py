@@ -11,7 +11,7 @@ from pyrogram.types import Message
 from . import config, i18n
 from .retry import _run_with_retry
 
-logger = logging.getLogger("claude_tg_bot")
+logger = logging.getLogger("pocket_agent")
 
 # Telegram caps one message at 4096 chars. Keep a margin and split on paragraph
 # boundaries so we don't cut a thought mid-sentence.
@@ -59,7 +59,7 @@ def set_active_cwd(path: str) -> None:
     _active_cwd.set(path or "")
 
 
-# Working directory of the current Claude run (a project or a sandbox project).
+# Working directory of the current the agent run (a project or a sandbox project).
 # A send helper hides the absolute path of that working dir when it appears in a
 # message, so the user's home path never leaks into replies. `show_name` keeps
 # just the project's name (for /status, /help); otherwise the path is dropped to
@@ -84,9 +84,9 @@ def _mask_cwd(text: str, cwd: str, show_name: bool = False) -> str:
     """Hide the real filesystem prefix of a path, keeping only the project.
 
     cwd — the current working directory (a project or a sandbox project). A path
-    that starts with "cwd/" is shown from the working dir: ".../helper/.claude_tg_bot_attach/a.ogg"
-    -> "/.claude_tg_bot_attach/a.ogg"; with show_name it keeps the project name,
-    -> "/helper/.claude_tg_bot_attach/a.ogg". The exact "cwd" value is matched both
+    that starts with "cwd/" is shown from the working dir: ".../helper/.pocket_agent_attach/a.ogg"
+    -> "/.pocket_agent_attach/a.ogg"; with show_name it keeps the project name,
+    -> "/helper/.pocket_agent_attach/a.ogg". The exact "cwd" value is matched both
     with a trailing "/" and at a fragment boundary (end of string, before a
     space/./newline), so a path at the end of a line is hidden too. The broader
     roots (projects/sandbox/home) are also replaced so no real path leaks.
@@ -145,7 +145,7 @@ def _split_text(text: str) -> list[str]:
 async def _send_split(message: Message, text: str, attempts: int | None = None, delay: float | None = None, cwd: str = ""):
     """Send text, splitting into several messages when it exceeds Telegram's limit.
 
-    Used when Claude's answer is longer than the Telegram limit: instead of
+    Used when the agent's answer is longer than the Telegram limit: instead of
     truncating, the full text is delivered in chunks.
     """
     for chunk in _split_text(text):

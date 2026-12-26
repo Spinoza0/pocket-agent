@@ -42,7 +42,7 @@ config.env
 *.session-journal
 *.session-wal
 *.session-shm
-claude-tg-bot.session
+pocket-agent.session
 
 # User session state (directories and context)
 state.json

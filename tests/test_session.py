@@ -7,15 +7,18 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import sessions as _s  # noqa: E402
-from claude_tg_bot.sessions import (  # noqa: E402
-    UserState,
+from pocket_agent import sessions as _s  # noqa: E402
+from pocket_agent import backends as _b  # noqa: E402
+from pocket_agent.backends import (  # noqa: E402
+    claude_has_session,
     claude_project_dir,
     find_latest_session,
-    has_session,
+)
+from pocket_agent.sessions import (  # noqa: E402
+    UserState,
     is_safe_project_name,
 )
-from claude_tg_bot import handlers as _handlers_mod  # noqa: E402
+from pocket_agent import handlers as _handlers_mod  # noqa: E402
 
 # Snapshot the original on_chat/on_command at import time: another test in the
 # suite rewrites handlers.on_chat without restoring it, which would leak into
@@ -30,7 +33,7 @@ class TestSandboxRequiresProject(unittest.TestCase):
     def setUp(self):
         import asyncio
         from unittest import mock
-        from claude_tg_bot import handlers
+        from pocket_agent import handlers
 
         self._asyncio = asyncio
         self._handlers = handlers
@@ -112,13 +115,13 @@ class TestUserState(unittest.TestCase):
 
 
 class TestHasSession(unittest.TestCase):
-    """has_session: whether a session exists in a directory (for --continue by directory)."""
+    """claude_has_session: whether a session exists in a directory (for --continue by directory)."""
 
     def test_empty_dir_false(self):
-        self.assertFalse(has_session(Path("/nonexistent/xyz-123")))
+        self.assertFalse(claude_has_session(Path("/nonexistent/xyz-123")))
 
     def test_some_dir_returns_bool(self):
-        r = has_session(PROJECT_ROOT)
+        r = claude_has_session(PROJECT_ROOT)
         self.assertIsInstance(r, bool)
 
     def test_slug_replaces_dot_with_dash(self):
@@ -150,12 +153,12 @@ class TestFindLatestSession(unittest.TestCase):
             (tmp / "new.jsonl").touch()
             _t.sleep(0.01)  # so the mtimes differ
             os.utime(tmp / "new.jsonl", None)
-            orig = _s.claude_project_dir
-            _s.claude_project_dir = lambda cwd: tmp
+            orig = _b.claude_project_dir
+            _b.claude_project_dir = lambda cwd: tmp
             try:
                 self.assertEqual(find_latest_session(PROJECT_ROOT), "new")
             finally:
-                _s.claude_project_dir = orig
+                _b.claude_project_dir = orig
 
 
 class TestIsSafeProjectName(unittest.TestCase):

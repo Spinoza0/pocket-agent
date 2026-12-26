@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch, MagicMock  # noqa: F401
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import handlers  # noqa: E402
+from pocket_agent import handlers  # noqa: E402
 
 
 def _msg(text=None, caption=None, reply_to=None, from_user=None, mid=1, **attrs):

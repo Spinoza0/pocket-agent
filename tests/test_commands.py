@@ -11,8 +11,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import commands  # noqa: E402
-from claude_tg_bot.commands import on_command  # noqa: E402
+from pocket_agent import commands  # noqa: E402
+from pocket_agent.commands import on_command  # noqa: E402
 
 
 def _st(active="/proj/p1", name="p1"):

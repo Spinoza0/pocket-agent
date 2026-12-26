@@ -1,9 +1,9 @@
 #!/bin/bash
 # ================================================================
-# claude-tg-bot-setup — interactive setup for claude-tg-bot.
+# pocket-agent-setup — interactive setup for pocket-agent.
 #
 # Asks for settings by groups and creates/edits config.env in
-# ~/.claude-tg-bot/. If the file already exists — makes a config.env.bak
+# ~/.pocket-agent/. If the file already exists — makes a config.env.bak
 # copy and changes only the values entered again
 # (Enter — keep the current value).
 #
@@ -11,7 +11,7 @@
 # module lib/env.sh.
 #
 # Usage:
-#   ./claude-tg-bot-setup
+#   ./pocket-agent-setup
 # ================================================================
 set -euo pipefail
 
@@ -19,13 +19,13 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
 # --- 0. Prepare the environment (Python + venv + deps) ----------------------
-# Same as in claude-tg-bot — via the shared module lib/env.sh.
+# Same as in pocket-agent — via the shared module lib/env.sh.
 source "$DIR/lib/env.sh"
 setup_env
 
 # Language of the shared console messages — from config.env (see lib/lib_msg).
-LIB_CONFIG_ENV="${HOME}/.claude-tg-bot/config.env"
+LIB_CONFIG_ENV="${HOME}/.pocket-agent/config.env"
 [ -f "$LIB_CONFIG_ENV" ] || LIB_CONFIG_ENV="$DIR/config.env"
 echo "$(lib_msg setup.sh.launching)"
 echo
-exec "$VENV/bin/python" -m claude_tg_bot.setup
+exec "$VENV/bin/python" -m pocket_agent.setup

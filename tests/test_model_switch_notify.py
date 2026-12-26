@@ -16,11 +16,11 @@ from unittest.mock import AsyncMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import handlers  # noqa: E402
+from pocket_agent import handlers  # noqa: E402
 
 
 def _make_result(text: str, exit_code: int = 0):
-    """Fake ClaudeResult: only the fields needed by _is_model_unavailable/_is_run_error."""
+    """Fake AgentResult: only the fields needed by _is_model_unavailable/_is_run_error."""
     return SimpleNamespace(text=text, exit_code=exit_code, session_id="")
 
 
@@ -44,8 +44,8 @@ class TestModelSwitchNotify(unittest.TestCase):
         self.addCleanup(self._alt.stop)
         self.addCleanup(self._limit.stop)
 
-    async def _run(self, run_claude_side_effect, sentry: list):
-        """Run _run_and_reply with mocked dependencies, return the run_claude call commands."""
+    async def _run(self, run_agent_side_effect, sentry: list):
+        """Run _run_and_reply with mocked dependencies, return the run_agent call commands."""
         message = _FakeMsg()
 
         async def _fake_send_with_retry(msg, text, *a, **k):
@@ -54,15 +54,15 @@ class TestModelSwitchNotify(unittest.TestCase):
 
         calls = []
 
-        async def _fake_run_claude(prompt, cwd, resume_session_id=None, image_paths=None,
+        async def _fake_run_agent(prompt, cwd, resume_session_id=None, image_paths=None,
                                    proc_registry=None, command_args=None):
             calls.append({"prompt": prompt, "cwd": cwd, "command_args": command_args})
-            return run_claude_side_effect(calls)
+            return run_agent_side_effect(calls)
 
         client = SimpleNamespace(delete_messages=AsyncMock())
         st = SimpleNamespace(project_root="/tmp/proj")
 
-        with patch.object(handlers, "run_claude", _fake_run_claude), \
+        with patch.object(handlers, "run_agent", _fake_run_agent), \
              patch.object(handlers, "_send_with_retry", _fake_send_with_retry), \
              patch.object(handlers, "_send_split", AsyncMock(return_value=None)), \
              patch.object(handlers, "find_latest_session", lambda p: None), \
