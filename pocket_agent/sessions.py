@@ -3,8 +3,9 @@
 For each telegram user_id the bot stores a state: the active working directory
 (project_root) and, separately, the sandbox directory (sandbox_project_root).
 The state is serialized to state.json so it survives a bot restart. The agent
-session itself lives in the agent's own storage (see backends.py) and is not
-stored here.
+session itself lives in the agent's own storage (see backends.py); here we only
+keep, per chat, the id of the agent session that chat continues (chat_sessions)
+so two chats never share one conversation.
 """
 
 from __future__ import annotations
@@ -27,6 +28,9 @@ class UserState:
     sandbox_project_root: str = ""    # sandbox (SANDBOX_ROOT)
     sandbox_project_name: str = ""
     last_cwd: str = ""
+    # chat_id (as str) -> agent session id that this chat continues. Per chat so
+    # a conversation never leaks into another chat's run.
+    chat_sessions: Dict[str, str] = field(default_factory=dict)
     updated_at: float = field(default_factory=time.time)
 
     def get_active_root(self, sandbox: bool) -> str:
@@ -51,6 +55,7 @@ class UserState:
             "sandbox_project_root": self.sandbox_project_root,
             "sandbox_project_name": self.sandbox_project_name,
             "last_cwd": self.last_cwd,
+            "chat_sessions": self.chat_sessions,
             "updated_at": self.updated_at,
         }
 
@@ -63,6 +68,8 @@ class UserState:
             sandbox_project_root=d.get("sandbox_project_root", ""),
             sandbox_project_name=d.get("sandbox_project_name", ""),
             last_cwd=d.get("last_cwd", ""),
+            chat_sessions={str(k): str(v)
+                           for k, v in (d.get("chat_sessions") or {}).items()},
             updated_at=float(d.get("updated_at", 0)),
         )
 

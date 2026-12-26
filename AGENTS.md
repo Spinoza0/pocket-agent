@@ -266,12 +266,12 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   session lookup, `/clear`); `runner.py` owns only the subprocess lifecycle.
   A new agent = a new pair of build/parse functions + a dispatch branch, no
   changes in handlers/commands.
-- Session continuation is per-agent and works both ways "computer <-> bot":
-  claude sessions are JSONL files in `~/.claude/projects/<slug-cwd>/` (the bot
-  scans them by mtime, `--resume <id>`); opencode sessions live in the shared
-  background-service database (`~/.local/share/opencode/opencode.db`) used by
-  the TUI too (`opencode session list` finds them, `run -s <id>` continues).
-  The two agents do NOT share sessions — only the project's files.
+- Session continuation is per-chat: each Telegram chat continues the session
+  stored in `state.json` (`UserState.chat_sessions`, chat_id → session id); a
+  chat without a stored session starts a new one, and `/clear`, `/switch`,
+  `/new` forget that chat's session. Bot-started sessions stay visible in the
+  agent's TUI; TUI-started sessions are NOT picked up automatically. The two
+  agents do NOT share sessions — only the project's files.
 - opencode specifics: `run --format json --auto` (no terminal — permissions
   must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
   `--file`; no system-prompt flag — the system parts are prepended to the user
@@ -279,9 +279,9 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   (`session delete`) because opencode sessions are immutable — `handle_clear`
   returns an EMPTY result on purpose, and the handlers turn an empty /clear
   answer into `handlers.clear_done_prompt`.
-- `find_latest_session` for opencode is a SYNCHRONOUS subprocess call inside
-  async code (short, ~15s timeout cap). With `workers=1` this is acceptable;
-  if handlers ever parallelize, move it to a thread.
+- `find_latest_session` for opencode is a SYNCHRONOUS subprocess call (short,
+  ~15s timeout cap); the bot uses it only as the `/clear` fallback when a chat
+  has no stored session. If it ever returns to a hot path, move it to a thread.
 
 ### Library — Kurigram, NOT the official Pyrogram
 

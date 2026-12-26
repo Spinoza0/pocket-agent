@@ -324,6 +324,20 @@ class TestHandleClear(unittest.TestCase):
         argv = mocked.call_args[0][0]
         self.assertEqual(argv, ["opencode", "session", "delete", "ses_1"])
 
+    def test_opencode_clear_deletes_the_given_chat_session(self):
+        from unittest.mock import patch, MagicMock
+        from pocket_agent.backends import handle_clear
+        proc = MagicMock()
+        proc.returncode = 0
+        proc.stdout = ""
+        with patch.object(config, "AGENT_BACKEND", "opencode"), \
+             patch.object(config, "AGENT_COMMAND", "opencode"), \
+             patch("pocket_agent.backends.subprocess.run", return_value=proc) as mocked:
+            res = handle_clear("/clear", Path("/tmp"), resume_session_id="ses_given")
+        self.assertEqual(res.text, "")
+        argv = mocked.call_args[0][0]
+        self.assertEqual(argv, ["opencode", "session", "delete", "ses_given"])
+
     def test_opencode_other_prompt_returns_none(self):
         from pocket_agent.backends import handle_clear
         with patch.object(config, "AGENT_BACKEND", "opencode"):

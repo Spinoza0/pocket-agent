@@ -237,7 +237,11 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "Print one such line for each file you want to send — the marker is what "
        "actually delivers the file, and the text can mention it only as a summary. "
        "Only files saved in '.pocket_agent_attach' are sent; anything you save "
-       "elsewhere is not. If you created no file to send, print nothing."
+       "elsewhere is not. Mark ONLY the files you created in response to the "
+       "CURRENT message: files already sitting in '.pocket_agent_attach' from "
+       "earlier requests belong to other conversations and were delivered "
+       "there — do not mark them again. If you created no file to send, print "
+       "nothing."
 )
 
 # The root within which the bot may create/switch projects.

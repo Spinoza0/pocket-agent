@@ -17,7 +17,6 @@ from . import config, i18n
 
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
-from .backends import find_latest_session
 from .sessions import store
 from .access import _allowed, _author, _is_allowed_user
 from .process import _active_tasks, _bot_proc_pids, _start_bg
@@ -251,10 +250,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     project). For @helpbot config.SANDBOX_ROOT (the sandbox) is passed.
 
     resume_session_id — the session id to continue via --resume. If not given
-    explicitly, we find the directory's latest session from disk
-    (find_latest_session) so all entry points (on_chat, on_photo, @helpbot) behave
-    identically. If there's no session — a new one starts and its id comes back in
-    result.session_id.
+    explicitly, the chat's own stored session is used (st.chat_sessions, keyed
+    by chat id): every chat continues only its own conversation, and a chat
+    without a stored session starts a new one. Never the directory's latest
+    session — that would leak one chat's context into another chat's run.
     """
     project = Path(cwd) if cwd else Path(st.project_root)
     # Mask this working dir in every reply/attachment sent during the run.
@@ -272,8 +271,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             prompt = rctx.text_block + "\n" + prompt
         if rctx.image_paths:
             image_paths = list(rctx.image_paths) + list(image_paths or [])
+    chat_key = str(message.chat.id)
     if not resume_session_id:
-        resume_session_id = find_latest_session(project)
+        resume_session_id = st.chat_sessions.get(chat_key)
     # Send a working indicator and remember its id (chat_id + message_id).
     # The indicator is sent with retries (like the reply): on an inter-DC error
     # ([500 INTERDC_X_CALL_ERROR]) we make a few attempts. If ALL fail — skip the
@@ -361,6 +361,13 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                     break
                 logger.warning("Model unavailable (attempt %s), switching argument set", attempt)
                 await asyncio.sleep(_retry_backoff_delay(attempt))
+            # Per-chat session bookkeeping: remember the session this chat just
+            # used; /clear forgets it so the next message starts a fresh one.
+            if prompt.strip() == "/clear":
+                st.chat_sessions.pop(chat_key, None)
+            elif result is not None and result.session_id:
+                st.chat_sessions[chat_key] = result.session_id
+            store.update(st)
             # If we switched to the fallback set but it also failed (attempts
             # exhausted, model still unavailable) — tell the user explicitly,
             # otherwise it reads as a single failure of the base set.

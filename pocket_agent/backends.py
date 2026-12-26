@@ -8,11 +8,11 @@ One backend per installation, chosen by config.AGENT_BACKEND ("claude" or
   find_latest_session — the newest session id of a project dir (or None);
   handle_clear        — /clear handling (None = the CLI resets the context itself).
 
-Session continuation works both ways "computer <-> bot": each CLI stores its
-sessions where its own TUI/CLI stores them (claude: ~/.claude/projects JSONL
-files; opencode: the shared background-service database used by the TUI too),
-so a session started in the terminal is picked up here and a session started
-here is visible in the terminal — with the same agent only.
+Session continuation is per chat: each chat continues the session id the bot
+stores in its own state (UserState.chat_sessions). Sessions started by the bot
+remain visible in the agent's TUI (claude: ~/.claude/projects JSONL files;
+opencode: the shared background-service database), but sessions started in the
+TUI are NOT picked up automatically — a chat keeps its own conversation.
 """
 
 from __future__ import annotations
@@ -315,14 +315,16 @@ def _opencode_parse(lines: Iterable[str]) -> AgentResult:
     return res
 
 
-def _opencode_clear(cwd: Path) -> AgentResult:
+def _opencode_clear(cwd: Path, sid: Optional[str] = None) -> AgentResult:
     """/clear for opencode: sessions are immutable, so delete the current one.
 
-    The next message then finds no session and starts a new one. The returned
-    result has empty text on purpose — the handlers turn an empty /clear answer
-    into the localized "context cleared" message (handlers.clear_done_prompt).
+    sid — the session to delete (the chat's own, from the per-chat state); when
+    absent, the directory's latest session is used. The next message then finds
+    no session and starts a new one. The returned result has empty text on
+    purpose — the handlers turn an empty /clear answer into the localized
+    "context cleared" message (handlers.clear_done_prompt).
     """
-    sid = _opencode_latest_session(cwd)
+    sid = sid or _opencode_latest_session(cwd)
     if sid:
         try:
             subprocess.run(
@@ -362,13 +364,16 @@ def find_latest_session(cwd: Path) -> Optional[str]:
     return _claude_latest_session(cwd)
 
 
-def handle_clear(prompt: str, cwd: Path) -> Optional[AgentResult]:
+def handle_clear(prompt: str, cwd: Path,
+                 resume_session_id: Optional[str] = None) -> Optional[AgentResult]:
     """/clear interception. Returns None when the CLI handles /clear itself.
 
     claude resets its own session context via the /clear prompt, so it returns
     None (the prompt goes through the normal launch). opencode sessions cannot
-    be reset in place — the current session is deleted instead.
+    be reset in place — the current session is deleted instead. resume_session_id
+    is the chat's own session (per-chat state); without it the directory's
+    latest session is deleted.
     """
     if config.AGENT_BACKEND == "opencode" and prompt.strip() == "/clear":
-        return _opencode_clear(cwd)
+        return _opencode_clear(cwd, resume_session_id)
     return None
