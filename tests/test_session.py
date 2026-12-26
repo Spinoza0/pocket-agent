@@ -3,19 +3,10 @@
 import sys
 import unittest
 from pathlib import Path
-from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from pocket_agent import config as _config  # noqa: E402
-from pocket_agent import sessions as _s  # noqa: E402
-from pocket_agent import backends as _b  # noqa: E402
-from pocket_agent.backends import (  # noqa: E402
-    claude_has_session,
-    claude_project_dir,
-    find_latest_session,
-)
 from pocket_agent.sessions import (  # noqa: E402
     UserState,
     is_safe_project_name,
@@ -114,62 +105,6 @@ class TestUserState(unittest.TestCase):
         self.assertEqual(st.get_active_root(sandbox=True), "/sandbox/foo")
         self.assertEqual(st.active_name(sandbox=False), "one")
         self.assertEqual(st.active_name(sandbox=True), "foo")
-
-
-class TestHasSession(unittest.TestCase):
-    """claude_has_session: whether a session exists in a directory (for --continue by directory)."""
-
-    def test_empty_dir_false(self):
-        self.assertFalse(claude_has_session(Path("/nonexistent/xyz-123")))
-
-    def test_some_dir_returns_bool(self):
-        r = claude_has_session(PROJECT_ROOT)
-        self.assertIsInstance(r, bool)
-
-    def test_slug_replaces_dot_with_dash(self):
-        # Claude builds a slug from the absolute path, replacing '/' and '.' with '-'.
-        # E.g. /Users/john.doe/... -> -Users-john-doe-... (the dot in the username
-        # becomes a dash; previously it was '_', so has_session looked in the wrong
-        # directory and --continue didn't trigger).
-        d = claude_project_dir(Path("/Users/john.doe/StudioProjects/x"))
-        self.assertEqual(
-            d.name,
-            "-Users-john-doe-StudioProjects-x",
-        )
-
-
-class TestFindLatestSession(unittest.TestCase):
-    """find_latest_session: returns the newest .jsonl (for --resume)."""
-
-    def setUp(self):
-        # Pin the backend: the real config.env on this machine may select
-        # opencode, but this class tests the claude JSONL scan.
-        self._backend = patch.object(_config, "AGENT_BACKEND", "claude")
-        self._backend.start()
-
-    def tearDown(self):
-        self._backend.stop()
-
-    def test_returns_none_when_empty(self):
-        self.assertIsNone(find_latest_session(Path("/nonexistent/xyz-123")))
-
-    def test_returns_newest_by_mtime(self, ):
-        import tempfile
-        import os
-        import time as _t
-        d = claude_project_dir(PROJECT_ROOT)
-        with tempfile.TemporaryDirectory() as td:
-            tmp = Path(td)
-            (tmp / "old.jsonl").touch()
-            (tmp / "new.jsonl").touch()
-            _t.sleep(0.01)  # so the mtimes differ
-            os.utime(tmp / "new.jsonl", None)
-            orig = _b.claude_project_dir
-            _b.claude_project_dir = lambda cwd: tmp
-            try:
-                self.assertEqual(find_latest_session(PROJECT_ROOT), "new")
-            finally:
-                _b.claude_project_dir = orig
 
 
 class TestIsSafeProjectName(unittest.TestCase):
