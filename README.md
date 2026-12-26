@@ -4,7 +4,7 @@
 
 A Telegram bot for managing **coding agents** — [Claude Code](https://docs.anthropic.com/en/docs/claude-code) or [OpenCode](https://opencode.ai). The agent is a configuration choice (`AGENT_BACKEND`), one per installation.
 
-The bot runs as a **userbot on an MTProto client over the MTProto protocol** via a **Telegram proxy** — an **MTProxy proxy** (`tg://proxy?...`) or a **Telegram Web proxy** (`tg://webproxy?...`) — so it **requires no access to `api.telegram.org` (Bot API)**. This lets you run the bot where the Bot API is blocked but an MTProto/Web proxy is a working channel.
+The bot runs as a **userbot (MTProto client)** via a **Telegram proxy** — an **MTProxy proxy** (`tg://proxy?...`) or a **Telegram Web proxy** (`tg://webproxy?...`) — so it **requires no access to `api.telegram.org` (Bot API)**. This lets you run the bot where the Bot API is blocked but an MTProto/Web proxy is a working channel.
 
 Interaction with the agent goes through its **command line**. The exact command is configured in `config.env` (`AGENT_COMMAND`): the standard `claude` or `opencode` works, as does any wrapper — your own or a third-party one. Wrapper-specific flags are passed via `COMMAND_ARGS`.
 
@@ -22,7 +22,7 @@ Interaction with the agent goes through its **command line**. The exact command 
 | Attachments in | `@path` mentions in the prompt | `--file <path>` |
 | Permissions | `AGENT_PERMISSION_MODE` (`bypassPermissions` by default) | always `--auto` (the setting is ignored) |
 | System prompt | `--append-system-prompt` | prepended to the message (`opencode run` has no such flag) |
-| `/clear` | the CLI resets the context itself | the bot deletes THIS CHAT's session; the next message starts a new one |
+| `/clear` | the CLI resets the context itself; the bot forgets THIS CHAT's session too | the bot deletes THIS CHAT's session; the next message starts a new one |
 
 **Session continuation is per chat.** Each Telegram chat continues the session stored in the bot's state (`state.json`: chat_id → session id); a chat without a stored session starts a new one. `/clear`, `/switch`, `/new` forget the chat's session. Sessions started in the terminal are NOT picked up automatically. Bot-started sessions stay visible in the agent's TUI. The two agents do NOT share sessions — only the project's files.
 
@@ -82,18 +82,22 @@ The data directory moved from `~/.claude-tg-bot` to `~/.pocket-agent`. Copy your
 
 The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) live in a separate file — `secrets.env` — **next to `config.env`** (same folder: `~/.pocket-agent/` or the pocket-agent directory), with mode 600. It is loaded after `config.env` and **overrides** it, so a stale copy of a secret in `config.env` never wins. Copy `secrets.env.example` to `secrets.env` and fill it in, or let `pocket-agent-setup` create it. An existing `config.env` that still holds these keys is migrated into `secrets.env` automatically on the first launch. Everything else (access lists, agent settings, behaviour) stays in `config.env`.
 
-Mandatory values:
+Mandatory values — the bot exits without them:
 
 - `API_ID`, `API_HASH` (in `secrets.env`) — from [https://my.telegram.org/apps](https://my.telegram.org/apps)
 - `PHONE` (in `secrets.env`) — the Telegram account number
+- `PROJECTS_ROOT` — the projects root where the bot is allowed to work (see below)
+
+Also set — the bot starts without them but warns and restricts access:
+
 - `ALLOWED_USERS` — Telegram user_id (see below)
 - `ALLOWED_CHAT_IDS` — the id of the chat where the bot answers (see below)
-- `PROJECTS_ROOT` — the projects root where the bot is allowed to work (see below)
 
 Optional:
 
 - `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Sessions are per chat — see the backend table above.
 - `PROXY` (in `secrets.env`) — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
+- `AUTH_CODE_MODE` — how the Telegram login code is requested: `auto` (default — Telegram picks), `sms` or `call`. A userbot never receives an app-delivered code — if the first login hangs, set `sms` or `call`.
 - `AGENT_COMMAND` — the command that launches the agent. Default depends on `AGENT_BACKEND` (`claude` / `opencode`). You can specify another wrapper.
 - `COMMAND_ARGS` — additional command-line arguments appended to `AGENT_COMMAND`. Specified as one string and split into individual arguments. For example, for a Cline wrapper: `--provider openai-compatible`. For plain `claude`/`opencode` it's usually not needed and left empty.
 - `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (an `API Error` / `Cannot connect` / `502`/`503` answer). It's substituted **instead of** `COMMAND_ARGS` when retrying — usually pointing at a different provider/model (for opencode e.g. `-m provider/model`). The bot alternates the base and alternative sets up to a `RETRY_LIMIT` chain, with a growing pause. If empty — the request retries with the base arguments without changing the model. On switching to the fallback set the bot notifies the user in Telegram (once on the switch and once when the fallback model answered).
