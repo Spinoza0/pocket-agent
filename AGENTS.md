@@ -279,9 +279,12 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   (`session delete`) because opencode sessions are immutable — `handle_clear`
   returns an EMPTY result on purpose, and the handlers turn an empty /clear
   answer into `handlers.clear_done_prompt`.
-- `find_latest_session` for opencode is a SYNCHRONOUS subprocess call (short,
-  ~15s timeout cap); the bot uses it only as the `/clear` fallback when a chat
-  has no stored session. If it ever returns to a hot path, move it to a thread.
+- `_opencode_latest_session` for opencode is a SYNCHRONOUS subprocess call
+  (short, ~15s timeout cap); the bot uses it only as the `/clear` fallback when
+  a chat has no stored session. If it ever returns to a hot path, move it to a
+  thread. (The old claude directory-scan helpers — `find_latest_session`,
+  `claude_has_session`, `claude_project_dir` — were removed as dead code: with
+  per-chat sessions nothing scans the project directory anymore.)
 
 ### Library — Kurigram, NOT the official Pyrogram
 

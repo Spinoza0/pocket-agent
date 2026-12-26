@@ -1,11 +1,10 @@
 """Agent backends — how each supported agent CLI is launched, parsed and resumed.
 
 One backend per installation, chosen by config.AGENT_BACKEND ("claude" or
-"opencode"). A backend provides four things:
+"opencode"). A backend provides three things:
 
   build_command       — argv for ONE agent call (prompt, resume id, files);
   parse_output        — the CLI's stdout events -> text + session id;
-  find_latest_session — the newest session id of a project dir (or None);
   handle_clear        — /clear handling (None = the CLI resets the context itself).
 
 Session continuation is per chat: each chat continues the session id the bot
@@ -57,56 +56,6 @@ def _system_prompt() -> str:
 # ---------------------------------------------------------------------------
 # claude backend
 # ---------------------------------------------------------------------------
-
-def claude_project_dir(cwd: Path) -> Path:
-    """Directory where Claude stores JSONL sessions for a given cwd.
-
-    Claude keeps sessions in ~/.claude/projects/<slug-cwd>/<session_id>.jsonl.
-    The slug is a normalized path: '/' -> '-', then truncated. Here we simply
-    reproduce that path so we can check whether a session exists.
-    """
-    cls_projects = Path.home() / ".claude" / "projects"
-    # Claude builds the slug from the absolute path: '/' and '.' (e.g. in
-    # john.doe, .claude) both become '-'. Previously '.' was mapped to '_',
-    # so the slug didn't match, has_session looked for a nonexistent directory,
-    # and --continue was never passed — each session started over.
-    slug = str(cwd.resolve()).replace("/", "-").replace(".", "-")[:80]
-    return cls_projects / slug
-
-
-def claude_has_session(cwd: Path) -> bool:
-    """Whether there is any Claude session in the cwd directory.
-
-    Checks for a .jsonl in ~/.claude/projects/<slug-cwd>/.
-    """
-    d = claude_project_dir(cwd)
-    if not d.exists():
-        return False
-    try:
-        return any(d.glob("*.jsonl"))
-    except OSError:
-        return False
-
-
-def _claude_latest_session(cwd: Path) -> Optional[str]:
-    """The session_id of the newest Claude session in the cwd directory, or None.
-
-    Returns the name (without extension) of the newest .jsonl by mtime inside
-    ~/.claude/projects/<slug-cwd>/. That's the session_id which can be passed to
-    --resume. If there are no sessions — None (a new one will start).
-    """
-    d = claude_project_dir(cwd)
-    if not d.exists():
-        return None
-    try:
-        files = [p for p in d.glob("*.jsonl") if p.is_file()]
-    except OSError:
-        return None
-    if not files:
-        return None
-    newest = max(files, key=lambda p: p.stat().st_mtime)
-    return newest.stem
-
 
 def _claude_build_command(
     prompt: str,
@@ -356,12 +305,6 @@ def parse_output(lines: Iterable[str]) -> AgentResult:
     if config.AGENT_BACKEND == "opencode":
         return _opencode_parse(lines)
     return _claude_parse(lines)
-
-
-def find_latest_session(cwd: Path) -> Optional[str]:
-    if config.AGENT_BACKEND == "opencode":
-        return _opencode_latest_session(cwd)
-    return _claude_latest_session(cwd)
 
 
 def handle_clear(prompt: str, cwd: Path,
