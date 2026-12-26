@@ -104,9 +104,9 @@ not copy the PROXY/secret value into chat, messages, or documentation.
   `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
   `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
   `version`, `__main__`)
-- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup) — both use the
-  shared bash module `lib/env.sh` (Python choice + venv + dependencies).
-- Launch: `pocket-agent`; setup: `pocket-agent-setup`
+- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (background service control: start/stop/restart/status/logs) — all use the
+  shared bash module `lib/env.sh` (Python choice + venv + dependencies + locale).
+- Launch: `pocket-agent`; setup: `pocket-agent-setup`; service: `pocket-agent-service`
 - Config example: `config.env.example`, `secrets.env.example` (fakes only!)
 - Docs: `README.md`, `AGENTS.md`
 - `requirements.txt`, `.gitignore`

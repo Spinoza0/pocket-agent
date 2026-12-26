@@ -152,6 +152,22 @@ pocket-agent    # launch the bot (from PATH, after brew install — no path need
 
 The command creates `.venv`, installs the dependencies (if absent), checks `config.env` and runs the bot. No manual Python launch needed. If `KEEP_AWAKE=true` is set in `config.env`, it keeps the machine awake using `KEEP_AWAKE_COMMAND` (the default is `caffeinate -i -m` — a built-in value, so you don't have to type it; the interactive setup pre-fills it and it's also in `config.env.example`), so sleep doesn't drop the network and the bot keeps receiving/answering messages. `caffeinate -i -m` prevents idle sleep (both system and disk); note it does not control clamshell (lid-close) sleep, which is a separate system setting. On Linux set `KEEP_AWAKE_COMMAND` to a working equivalent (e.g. `caffeine` or a `systemd-inhibit` wrapper) or leave it off.
 
+### Running as a service
+
+`pocket-agent-service` runs the bot detached from the terminal and manages it with a pid file and a log (`~/.pocket-agent/pocket-agent.pid`, `~/.pocket-agent/bot.log`):
+
+```bash
+pocket-agent-service start      # preflight checks, then run in the background
+pocket-agent-service status     # running? (pid; or "started outside the service")
+pocket-agent-service logs       # tail -f the bot log
+pocket-agent-service stop       # stop (TERM, then KILL after 15 s)
+pocket-agent-service restart    # stop + start — applies a new version after brew upgrade
+```
+
+Before `start` it checks and reports the problem WITHOUT starting when: `config.env` is missing (run `pocket-agent-setup`); `AGENT_COMMAND` is empty or not found on `PATH` (the agent is not set up); or the Telegram session file is missing, i.e. the bot is not authorized yet (run `pocket-agent` in a terminal once and enter the confirmation code — a background service cannot answer the login prompt). Extra arguments pass through to the bot (`pocket-agent-service start --log=info`).
+
+If the bot already runs outside the service, `start` adopts it (records its pid) instead of tripping the single-instance check; `stop` stops it too. The service survives closing the terminal; it does not start at boot or restart after a crash — use systemd or cron `@reboot` for that.
+
 **Logging** is enabled by the `--log[=level]` flag at launch (default off; without a value — only errors):
 
 ```bash
