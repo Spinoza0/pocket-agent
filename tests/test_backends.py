@@ -12,8 +12,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from pocket_agent import config  # noqa: E402
 from pocket_agent.backends import (  # noqa: E402
+    _opencode_latest_session,
     build_command,
-    find_latest_session,
     parse_output,
 )
 
@@ -258,7 +258,7 @@ class TestOpencodeParse(unittest.TestCase):
 
 
 class TestOpencodeLatestSession(unittest.TestCase):
-    """find_latest_session for opencode reads `session list` output."""
+    """_opencode_latest_session reads `session list` output (the /clear fallback)."""
 
     def setUp(self):
         from unittest.mock import patch
@@ -280,24 +280,24 @@ class TestOpencodeLatestSession(unittest.TestCase):
     def test_returns_newest_id(self):
         stdout = '[{"id":"ses_new","title":"t"},{"id":"ses_old"}]'
         with self._fake_run(stdout=stdout):
-            self.assertEqual(find_latest_session(Path("/tmp")), "ses_new")
+            self.assertEqual(_opencode_latest_session(Path("/tmp")), "ses_new")
 
     def test_no_sessions_none(self):
         with self._fake_run(stdout="[]"):
-            self.assertIsNone(find_latest_session(Path("/tmp")))
+            self.assertIsNone(_opencode_latest_session(Path("/tmp")))
 
     def test_command_failure_none(self):
         with self._fake_run(stdout="", returncode=1):
-            self.assertIsNone(find_latest_session(Path("/tmp")))
+            self.assertIsNone(_opencode_latest_session(Path("/tmp")))
 
     def test_spawn_error_none(self):
         with self._fake_run(side_effect=OSError("no opencode")):
-            self.assertIsNone(find_latest_session(Path("/tmp")))
+            self.assertIsNone(_opencode_latest_session(Path("/tmp")))
 
     def test_uses_session_list_command(self):
         with self._fake_run(stdout="[]") as mocked:
             with patch.object(config, "AGENT_COMMAND", "opencode"):
-                find_latest_session(Path("/tmp"))
+                _opencode_latest_session(Path("/tmp"))
         argv = mocked.call_args[0][0]
         self.assertEqual(argv, ["opencode", "session", "list", "--format", "json", "-n", "1"])
 
