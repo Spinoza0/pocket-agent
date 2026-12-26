@@ -157,7 +157,7 @@ The command creates `.venv`, installs the dependencies (if absent), checks `conf
 `pocket-agent-service` runs the bot detached from the terminal and manages it with a pid file and a log (`~/.pocket-agent/pocket-agent.pid`, `~/.pocket-agent/bot.log`):
 
 ```bash
-pocket-agent-service start      # preflight checks, then run in the background
+pocket-agent-service start      # preflight checks, run in background, wait until the bot is up (first launch after an update installs deps — a few minutes)
 pocket-agent-service status     # running? (pid; or "started outside the service")
 pocket-agent-service logs       # tail -f the bot log
 pocket-agent-service stop       # stop (TERM, then KILL after 15 s)

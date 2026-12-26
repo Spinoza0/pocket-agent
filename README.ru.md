@@ -153,7 +153,7 @@ pocket-agent    # запуск бота (из PATH, после brew install — 
 `pocket-agent-service` запускает бота отвязанно от терминала и управляет им через pid-файл и лог (`~/.pocket-agent/pocket-agent.pid`, `~/.pocket-agent/bot.log`):
 
 ```bash
-pocket-agent-service start      # проверки, затем запуск в фоне
+pocket-agent-service start      # проверки, запуск в фоне, ожидание пока бот поднимется (первый запуск после обновления ставит зависимости — несколько минут)
 pocket-agent-service status     # запущен ли (pid; либо «запущен снаружи»)
 pocket-agent-service logs       # tail -f лога бота
 pocket-agent-service stop       # остановка (TERM, затем KILL через 15 с)

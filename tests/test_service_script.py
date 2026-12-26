@@ -38,6 +38,21 @@ class TestServiceScript(unittest.TestCase):
         for sub in ("start", "stop", "restart", "status", "logs"):
             self.assertRegex(text, rf"{sub}\)", f"subcommand {sub!r} not dispatched")
 
+    def test_ready_marker_matches_locale(self):
+        """The start-wait greps the bot's client.running message; if the locale
+        text changes and the grep does not, `start` would wait forever."""
+        text = SCRIPT.read_text(encoding="utf-8")
+        m = re.search(r'grep -qE "([^"]+)"', text)
+        self.assertIsNotNone(m, "ready-marker grep not found in the script")
+        alternatives = m.group(1).split("|")
+        for lang in ("en", "ru"):
+            table = json.loads((LOCALE_DIR / f"{lang}.json").read_text(encoding="utf-8"))
+            running = table["client.running"]
+            self.assertTrue(
+                any(alt in running for alt in alternatives),
+                f"no grep alternative matches client.running in {lang}.json",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()
