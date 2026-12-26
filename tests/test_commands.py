@@ -2,6 +2,7 @@
 
 import asyncio
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -11,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from pocket_agent import commands  # noqa: E402
+from pocket_agent import commands, i18n  # noqa: E402
 from pocket_agent.commands import on_command  # noqa: E402
 
 
@@ -164,6 +165,89 @@ class TestOnCommand(unittest.TestCase):
     def test_unknown_command_silent(self):
         self._run("/nope")
         self.reply.assert_not_called()
+
+
+class TestAttachAll(unittest.TestCase):
+    """'/clearattach all' and '/attachsize all' — over every project of the root."""
+
+    def setUp(self):
+        self._store = patch.object(commands, "store")
+        self.store = self._store.start()
+        self.addCleanup(self._store.stop)
+        self._reply = patch.object(commands, "_reply", AsyncMock(return_value=None))
+        self.reply = self._reply.start()
+        self.addCleanup(self._reply.stop)
+
+    def _run(self, text, root):
+        st = MagicMock()
+        st.get_active_root.return_value = str(root / "p1")
+        st.active_name.return_value = "p1"
+        self.store.get_or_init.return_value = st
+        self.store.get.return_value = st
+        self.store.list_projects.return_value = sorted(
+            p for p in root.iterdir() if p.is_dir())
+        with patch.object(commands.config, "PROJECTS_ROOT", root), \
+             patch.object(commands.config, "SANDBOX_ROOT", root):
+            asyncio.run(on_command(SimpleNamespace(), _FakeMsg(text), text))
+
+    @staticmethod
+    def _mk(root, name, files):
+        d = root / name / ".pocket_agent_attach"
+        d.mkdir(parents=True)
+        for fname, size in files.items():
+            (d / fname).write_bytes(b"x" * size)
+
+    def test_clearattach_all_deletes_every_project(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._mk(root, "p1", {"a.bin": 10})
+            self._mk(root, "p2", {"b.bin": 20})
+            with patch.object(commands, "_delete_path") as deleter:
+                self._run("/clearattach all", root)
+            self.assertEqual(deleter.call_count, 2)
+            text = self.reply.call_args.args[1]
+            self.assertIn("p1", text)
+            self.assertIn("p2", text)
+
+    def test_clearattach_all_without_attachments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p1").mkdir()
+            self._run("/clearattach all", root)
+            self.assertEqual(self.reply.call_args.args[1],
+                             i18n.t("cmd.clear_attach_all_none"))
+
+    def test_clearattach_all_does_not_call_single(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p1").mkdir()
+            single = AsyncMock()
+            with patch.object(commands, "_clear_attach", single):
+                self._run("/clearattach all", root)
+            single.assert_not_called()
+
+    def test_attachsize_all_lists_only_projects_with_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._mk(root, "p1", {"a.bin": 1})
+            self._mk(root, "p2", {"b.bin": 1, "c.bin": 1})
+            (root / "p3").mkdir()
+            with patch.object(commands, "_delete_path") as deleter:
+                self._run("/attachsize all", root)
+            deleter.assert_not_called()
+            text = self.reply.call_args.args[1]
+            self.assertIn("p1", text)
+            self.assertIn("p2", text)
+            self.assertNotIn("p3", text)
+            self.assertIn("3", text)  # total file count
+
+    def test_attachsize_all_without_attachments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p1").mkdir()
+            self._run("/attachsize all", root)
+            self.assertEqual(self.reply.call_args.args[1],
+                             i18n.t("cmd.attach_size_all_none"))
 
 
 if __name__ == "__main__":
