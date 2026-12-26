@@ -147,10 +147,11 @@ def _path_env(name: str, default: str) -> Path:
 # If empty — the bot answers nobody (safe).
 ALLOWED_USERS = _parse_ids(os.getenv("ALLOWED_USERS", ""))
 
-# The specific chat_id the bot answers IN. Values can be in quotes:
-#   ALLOWED_CHAT_IDS="-1001234567890","-1009876543210"
+# The specific chat_id the bot answers IN. One pair of quotes for the whole
+# value (dotenv rejects quotes around each id):
+#   ALLOWED_CHAT_IDS="-1001234567890,-1009876543210"
 # The bot answers ONLY in these chats and only if the sender is in ALLOWED_USERS.
-# Empty = the bot answers nowhere (closed) — deliberately.
+# Empty = only Saved Messages (the chat whose id equals your user_id).
 ALLOWED_CHAT_IDS = _parse_ids(os.getenv("ALLOWED_CHAT_IDS", ""))
 
 
@@ -159,9 +160,9 @@ ALLOWED_CHAT_IDS = _parse_ids(os.getenv("ALLOWED_CHAT_IDS", ""))
 # ---------------------------------------------------------------------------
 
 # Which agent CLI drives the bot: "claude" or "opencode". One backend per
-# installation. Both continue sessions started in the terminal (each CLI keeps
-# its sessions where its own TUI keeps them), and a session started here is
-# visible in the terminal. Empty/unknown -> "claude".
+# installation. Sessions are per chat (UserState.chat_sessions): a session
+# started here is visible in the agent's TUI, but a terminal-started session
+# is NOT picked up automatically. Empty/unknown -> "claude".
 _BACKEND_RAW = (os.getenv("AGENT_BACKEND") or "").strip().lower()
 AGENT_BACKEND: str = _BACKEND_RAW if _BACKEND_RAW in {"claude", "opencode"} else "claude"
 
