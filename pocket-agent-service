@@ -1,0 +1,184 @@
+#!/bin/bash
+# ================================================================
+# pocket-agent-service — run the bot as a background service.
+#
+# What it does:
+#   start            preflight checks, then run the bot detached
+#                    (nohup; pid file + log in ~/.pocket-agent)
+#   stop             stop the running bot (TERM, then KILL)
+#   restart          stop + start (applies a new version)
+#   status           is the bot running?
+#   logs             show the bot's log (tail -f)
+#
+# Preflight (before start) refuses to launch and reports the problem when:
+#   - config.env is missing (run pocket-agent-setup);
+#   - AGENT_COMMAND is empty or not found on PATH (the agent is not set up);
+#   - the Telegram session file is missing (not authorized — run pocket-agent
+#     in a terminal once and enter the confirmation code).
+# The launcher itself still checks the config placeholders (ALLOWED_USERS etc.);
+# if it refuses, the service shows the last log lines.
+#
+# Extra arguments of `start`/`restart` are passed to the bot (e.g. --log=info).
+#
+# Usage:
+#   pocket-agent-service start|stop|restart|status|logs [args...]
+# ================================================================
+set -euo pipefail
+
+DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+source "$DIR/lib/env.sh"
+
+RUN_DIR="${HOME}/.pocket-agent"
+PID_FILE="$RUN_DIR/pocket-agent.pid"
+LOG_FILE="$RUN_DIR/bot.log"
+SESSION_FILE="$RUN_DIR/${SESSION_NAME:-pocket-agent}.session"
+
+_pid_alive() { kill -0 "$1" 2>/dev/null; }
+
+# PIDs of genuine bot processes anywhere on the system (python -m pocket_agent).
+_bot_pids() { pgrep -f -- "-m pocket_agent" 2>/dev/null || true; }
+
+_preflight() {
+    # 1. config.env — in one of the two places (same lookup as the launcher).
+    local cfg="$RUN_DIR/config.env"
+    [ -f "$cfg" ] || cfg="$DIR/config.env"
+    if [ ! -f "$cfg" ]; then
+        echo "$(lib_msg service.no_config)"
+        echo "   $(lib_msg service.no_config_hint)"
+        return 1
+    fi
+
+    # 2. The agent — configured in config.env and present on PATH.
+    local agent_cmd agent_bin
+    agent_cmd="$(grep -E '^AGENT_COMMAND=' "$cfg" | tail -1 | cut -d= -f2- | tr -d '"' || true)"
+    if [ -z "${agent_cmd// /}" ]; then
+        echo "$(lib_msg service.no_agent)"
+        return 1
+    fi
+    agent_bin="${agent_cmd%% *}"
+    if ! command -v "$agent_bin" >/dev/null 2>&1; then
+        echo "$(lib_msg service.agent_missing)" | sed "s|{cmd}|$agent_cmd|"
+        return 1
+    fi
+
+    # 3. Telegram authorization — the session file must exist. Without it the
+    #    bot asks for a login code interactively, which a background service
+    #    cannot answer.
+    if [ ! -s "$SESSION_FILE" ]; then
+        echo "$(lib_msg service.no_session)" | sed "s|{file}|$SESSION_FILE|"
+        echo "   $(lib_msg service.no_session_hint)"
+        return 1
+    fi
+    return 0
+}
+
+cmd_start() {
+    mkdir -p "$RUN_DIR"
+
+    # A managed instance is already up — nothing to do.
+    if [ -f "$PID_FILE" ]; then
+        local pid
+        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [ -n "$pid" ] && _pid_alive "$pid"; then
+            echo "$(lib_msg service.already_running)" | sed "s|{pid}|$pid|"
+            return 0
+        fi
+        rm -f "$PID_FILE"
+    fi
+
+    _preflight || exit 1
+
+    # A bot running outside the service (terminal/nohup) — adopt it: a second
+    # instance would be refused by the bot's single-instance check anyway.
+    local ext
+    ext="$(_bot_pids | head -1 || true)"
+    if [ -n "$ext" ]; then
+        echo "$ext" > "$PID_FILE"
+        echo "$(lib_msg service.adopted)" | sed "s|{pid}|$ext|"
+        return 0
+    fi
+
+    echo "$(lib_msg service.starting)" | sed "s|{log}|$LOG_FILE|"
+    # The launcher exec()s the bot, so $! is the bot's own pid.
+    nohup "$DIR/pocket-agent" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
+    local newpid=$!
+    sleep 3
+    if ! _pid_alive "$newpid"; then
+        echo "$(lib_msg service.start_failed)"
+        tail -5 "$LOG_FILE" 2>/dev/null || true
+        exit 1
+    fi
+    echo "$newpid" > "$PID_FILE"
+    echo "$(lib_msg service.started)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
+}
+
+cmd_stop() {
+    local pid="" ext="" all=""
+    [ -f "$PID_FILE" ] && pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+    rm -f "$PID_FILE"
+    ext="$(_bot_pids | tr '\n' ' ' || true)"
+    all="$(printf '%s %s\n' "$pid" "$ext" | tr ' ' '\n' | sed '/^$/d' | sort -un | tr '\n' ' ')"
+
+    if [ -z "${all// /}" ]; then
+        echo "$(lib_msg service.not_running)"
+        return 0
+    fi
+
+    echo "$(lib_msg service.stopping)" | sed "s|{pids}|${all% }|"
+    # shellcheck disable=SC2086  # deliberate word-split of the pid list
+    kill $all 2>/dev/null || true
+
+    local i p alive
+    for i in {1..15}; do
+        alive=""
+        for p in $all; do _pid_alive "$p" && alive="$alive $p"; done
+        [ -z "${alive// /}" ] && break
+        sleep 1
+    done
+    if [ -n "${alive// /}" ]; then
+        echo "$(lib_msg service.force_killing)" | sed "s|{pids}|${alive# }|"
+        # shellcheck disable=SC2086
+        kill -9 $alive 2>/dev/null || true
+        sleep 1
+    fi
+    echo "$(lib_msg service.stopped)"
+}
+
+cmd_status() {
+    if [ -f "$PID_FILE" ]; then
+        local pid
+        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
+        if [ -n "$pid" ] && _pid_alive "$pid"; then
+            echo "$(lib_msg service.running)" | sed "s|{pid}|$pid|"
+            return 0
+        fi
+    fi
+    local ext
+    ext="$(_bot_pids | head -1 || true)"
+    if [ -n "$ext" ]; then
+        echo "$(lib_msg service.running_external)" | sed "s|{pid}|$ext|"
+        return 0
+    fi
+    echo "$(lib_msg service.not_running)"
+}
+
+cmd_logs() {
+    if [ ! -f "$LOG_FILE" ]; then
+        echo "$(lib_msg service.no_log)" | sed "s|{log}|$LOG_FILE|"
+        return 0
+    fi
+    tail -n 40 -f "$LOG_FILE"
+}
+
+cmd="${1:-}"
+case "$cmd" in
+    start)   shift || true; cmd_start "$@" ;;
+    stop)    cmd_stop ;;
+    restart) shift || true; cmd_stop; cmd_start "$@" ;;
+    status)  cmd_status ;;
+    logs)    cmd_logs ;;
+    *)
+        echo "$(lib_msg service.usage)" | sed "s|{name}|$(basename "$0")|"
+        exit 1
+        ;;
+esac
