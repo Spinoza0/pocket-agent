@@ -17,14 +17,14 @@ Interaction with the agent goes through its **command line**. The exact command 
 | Launch | `claude --print ... --output-format stream-json` | `opencode run --format json --auto` |
 | Continue a session | `--resume <id>` | `--session <id>` |
 | Where sessions live | `~/.claude/projects/<slug>/<id>.jsonl` (CLI storage) | the shared OpenCode database (`~/.local/share/opencode/opencode.db`) |
-| Session started in the terminal | picked up automatically | picked up automatically |
+| Session started in the terminal | NOT picked up automatically | NOT picked up automatically |
 | Session started by the bot | visible in `claude --resume` / the CLI | visible in the OpenCode TUI session list |
 | Attachments in | `@path` mentions in the prompt | `--file <path>` |
 | Permissions | `AGENT_PERMISSION_MODE` (`bypassPermissions` by default) | always `--auto` (the setting is ignored) |
 | System prompt | `--append-system-prompt` | prepended to the message (`opencode run` has no such flag) |
-| `/clear` | the CLI resets the context itself | the bot deletes the session; the next message starts a new one |
+| `/clear` | the CLI resets the context itself | the bot deletes THIS CHAT's session; the next message starts a new one |
 
-**Session continuation works both ways "computer <-> bot" — within the chosen agent.** Each CLI stores its sessions where its own TUI/CLI stores them, so the bot finds the newest session of the project directory and continues it, and a session the bot started is visible in the terminal (and vice versa). The two agents do NOT share sessions with each other — only the same project's files are shared.
+**Session continuation is per chat.** Each Telegram chat continues the session stored in the bot's state (`state.json`: chat_id → session id); a chat without a stored session starts a new one. `/clear`, `/switch`, `/new` forget the chat's session. Sessions started in the terminal are NOT picked up automatically. Bot-started sessions stay visible in the agent's TUI. The two agents do NOT share sessions — only the project's files.
 
 ## How it works
 
@@ -41,7 +41,7 @@ Telegram account  (userbot)
  the result is parsed and sent back to Telegram
 ```
 
-- **Context** — the bot finds the latest session of the project directory and continues it (claude: `--resume <id>`, more reliable than `--continue`: interactive `claude -c` doesn't pick up sessions created via `-p`; opencode: `--session <id>`). If there's no session — a new one is started. The current `session_id` is visible in `/status` and can be used locally: `claude --resume <id>` (or `opencode --session <id>`) continues the same session.
+- **Context** — each chat continues its own stored session (a new chat starts a new one); the bot resumes by id (claude: `--resume <id>`, not `--continue` — `claude -c` misses sessions created via `-p`; opencode: `--session <id>`). The current `session_id` is visible in `/status` and can be reused locally.
 - **Uniform answer format** — every bot message starts with the «robot head» `🤖` and a space, then the text itself (`🤖 ...`). This visually separates any bot reply (the agent result, `/status`, `/help`, the "Thinking..." indicator) from ordinary messages in the chat. Attachment files (photo/video/voice/audio/document) carry the `🤖` caption — the same marker, so a file is never mistaken for a human's either. When an answer consists of attachment markers only, the files are sent alone — no empty text message.
 - **Attachments in replies** — the agent works non-interactively and writes its result files to the working directory. Through `ATTACHMENT_SYSTEM_PROMPT` we ask it to save an image/video/audio/document it created into `.pocket_agent_attach` and mark it with a `[FILE: <path>]` line. The bot parses those markers, hides them from the visible text and sends the files back (photo/video/voice/audio/document by extension; `.ogg`/`.opus` go as a voice message). The files land in the same folder as downloaded attachments, so `/clearattach` cleans them too.
 - **Replies** — when you reply to a message, the bot feeds the quoted message's content (its text, author and any attachments) to the agent as context, alongside your own text. It works in an allowed chat (regular project) or in any chat when you use the sandbox trigger (`@helpbot`). Replying to the bot's own answer continues the dialogue (the bot's answer becomes context); the bot never loops on its own messages.
@@ -92,14 +92,14 @@ Mandatory values:
 
 Optional:
 
-- `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Both continue sessions started in the terminal and are continued from the terminal.
+- `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Sessions are per chat — see the backend table above.
 - `PROXY` (in `secrets.env`) — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
 - `AGENT_COMMAND` — the command that launches the agent. Default depends on `AGENT_BACKEND` (`claude` / `opencode`). You can specify another wrapper.
 - `COMMAND_ARGS` — additional command-line arguments appended to `AGENT_COMMAND`. Specified as one string and split into individual arguments. For example, for a Cline wrapper: `--provider openai-compatible`. For plain `claude`/`opencode` it's usually not needed and left empty.
 - `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (an `API Error` / `Cannot connect` / `502`/`503` answer). It's substituted **instead of** `COMMAND_ARGS` when retrying — usually pointing at a different provider/model (for opencode e.g. `-m provider/model`). The bot alternates the base and alternative sets up to a `RETRY_LIMIT` chain, with a growing pause. If empty — the request retries with the base arguments without changing the model. On switching to the fallback set the bot notifies the user in Telegram (once on the switch and once when the fallback model answered).
 - `AGENT_PERMISSION_MODE` — the permission mode (`--permission-mode`) for the **claude backend only** (the opencode backend always runs with `--auto`). Default `bypassPermissions` (full auto, otherwise Claude asks "What do you allow?" and hangs). Can be changed to `acceptEdits` (auto for file edits) for caution.
 - `AGENT_SYSTEM_PROMPT` — the system prompt for the agent. Merged (with the attachment rule and the gender hint) into a single system prompt: the claude backend passes it as one `--append-system-prompt`; the opencode backend prepends it to the message (it has no system-prompt flag). If set — it's appended to every call; if empty — the agent uses its own standard system prompt.
-- `ATTACHMENT_SYSTEM_PROMPT` — the attachment-marker instruction, merged into the same system prompt. It tells the agent to save an image/video/audio/document it created into the work dir's `.pocket_agent_attach` and mark it with a `[FILE: <path>]` line. Empty — the built-in default is used (attachments are sent back). Set a custom text to change how the agent marks files (or to turn the built-in off).
+- `ATTACHMENT_SYSTEM_PROMPT` — the built-in instruction merged into the same system prompt: how to mark result files with `[FILE: <path>]`, and the answer-style rule (minimal narration, short final answer). Empty — the built-in is used. A custom text replaces BOTH rules.
 - `BOT_LANG` — the bot's message language (Telegram + console): `en` or `ru`. One language = one file in `pocket_agent/locale/`. Empty/unknown → `en`.
 - `AGENT_GENDER` — the agent's grammatical gender (`male` | `female`), so the bot refers to itself in the right form. The agent gets the gender hint via the system prompt (writes correctly in any language), and the bot's own Russian messages agree in gender. Empty → `male`.
 - `SANDBOX_COMMAND` — the trigger string to run the sandbox in any chat, e.g. `@helpbot`. Must not collide with a reserved bot command.
@@ -206,7 +206,7 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/status` | Current project / path / session / active-task counter |
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
 | `/kill` | Kill stuck agent processes launched by this bot |
-| `/clear` | First **automatically** calls `/clearattach` (attachment cleanup), then resets the agent context (start a new session) |
+| `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session (other chats keep theirs; the next message starts a new one) |
 | `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
 | `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |
