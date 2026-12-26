@@ -207,8 +207,8 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
 | `/kill` | Kill stuck agent processes launched by this bot |
 | `/clear` | First **automatically** calls `/clearattach` (attachment cleanup), then resets the agent context (start a new session) |
-| `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`) |
-| `/attachsize` | Show the count and size of the current project's downloaded attachments |
+| `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
+| `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |
 
 A plain message in the chat → launches the agent in the active project. An attachment → is downloaded and sent to the agent with a caption-prompt (or without it). Each type — a separate handler (`on_photo` / `on_video` / `on_video_note` / `on_audio` / `on_document` / `on_sticker`), the file extension matched to the type (for photos — by content, for the rest — by name/mime). A video-note (`video_note`) is treated as a video, a sticker — as an image. A poll/geo/contact (no file, but there is data) is passed to the agent as a textual description. If the attachment type isn't recognized at all — the bot replies "Can't process: <type>".
