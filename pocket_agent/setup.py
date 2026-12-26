@@ -10,7 +10,9 @@ new input.
 
 from __future__ import annotations
 
+import getpass
 import shutil
+import sys
 from pathlib import Path
 from typing import Callable, Optional
 
@@ -173,23 +175,34 @@ def _ask(key: str, hint: str, current: str, default: str, required: bool,
     description. current — the current value (editing), default — on creation.
     Enter — keep current (if any) or default. Returns the value.
 
+    Secret keys (SECRET_KEYS) are typed without echo (like a password) when
+    stdin is a terminal, and their current value is shown masked, so the
+    secrets never appear on screen.
+
     If ``choices`` is given (e.g. available languages), it's shown as
     "(en, ru)" and the answer is validated to be one of them; Enter keeps the
     current value if it's one of the choices.
     """
+    secret = key in SECRET_KEYS
     shown = current if current else default
     tag = i18n.t("setup.required_tag") if required else i18n.t("setup.optional_tag")
     if choices:
         header = i18n.t("setup.choices", options=", ".join(choices))
     else:
         header = ""
-    if shown:
-        prompt = header + i18n.t("setup.prompt_current", name=key, hint=hint, tag=tag, shown=shown)
+    shown_display = "••••" if secret and shown else shown
+    if shown_display:
+        prompt = header + i18n.t("setup.prompt_current", name=key, hint=hint, tag=tag, shown=shown_display)
     else:
         prompt = header + i18n.t("setup.prompt_empty", name=key, hint=hint, tag=tag)
     while True:
         try:
-            inp = input(prompt).strip()
+            # getpass only on a real terminal — piped input (tests, automation)
+            # keeps using input().
+            if secret and sys.stdin.isatty():
+                inp = getpass.getpass(prompt).strip()
+            else:
+                inp = input(prompt).strip()
         except (EOFError, KeyboardInterrupt):
             print(i18n.t("setup.aborted"))
             raise SystemExit(1)

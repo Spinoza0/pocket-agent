@@ -156,5 +156,39 @@ class TestReservedCollision(unittest.TestCase):
         self.assertFalse(_reserved_collision(""))
 
 
+class TestSecretInputHidden(unittest.TestCase):
+    """Secret keys are typed without echo and their current value is masked."""
+
+    def test_secret_uses_getpass_and_masks_current(self):
+        from pocket_agent import setup
+        prompts = []
+
+        def fake_getpass(prompt):
+            prompts.append(prompt)
+            return "secret123"
+
+        with mock.patch.object(setup.sys.stdin, "isatty", return_value=True), \
+             mock.patch.object(setup.getpass, "getpass", fake_getpass):
+            val = setup._ask("API_HASH", "h", "oldhash", "", True)
+        self.assertEqual(val, "secret123")
+        self.assertTrue(prompts)
+        self.assertIn("••••", prompts[0])
+        self.assertNotIn("oldhash", prompts[0])
+
+    def test_secret_enter_keeps_current(self):
+        from pocket_agent import setup
+        with mock.patch.object(setup.sys.stdin, "isatty", return_value=True), \
+             mock.patch.object(setup.getpass, "getpass", lambda prompt: ""):
+            val = setup._ask("API_HASH", "h", "oldhash", "", True)
+        self.assertEqual(val, "oldhash")
+
+    def test_non_secret_uses_input(self):
+        from pocket_agent import setup
+        with mock.patch.object(setup.sys.stdin, "isatty", return_value=True), \
+             mock.patch("builtins.input", return_value="x"):
+            val = setup._ask("BOT_LANG", "h", "", "en", True)
+        self.assertEqual(val, "x")
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -21,6 +21,15 @@ from pocket_agent.backends import (  # noqa: E402
 class TestHumanResult(unittest.TestCase):
     """Parsing Claude's stream-json output into a human-readable result."""
 
+    def setUp(self):
+        # Pin the backend: the real config.env on this machine may select
+        # opencode, but this class tests the claude parse path.
+        self._backend = patch.object(config, "AGENT_BACKEND", "claude")
+        self._backend.start()
+
+    def tearDown(self):
+        self._backend.stop()
+
     def test_empty_input(self):
         res = parse_output([])
         self.assertEqual(res.text, "")
@@ -71,6 +80,23 @@ class TestHumanResult(unittest.TestCase):
 
 class TestBuildCommand(unittest.TestCase):
     """Building the argv for Claude."""
+
+    def setUp(self):
+        # Pin the backend and its settings: the real config.env on this machine
+        # may select opencode or carry its own prompts/args.
+        self._patches = [
+            patch.object(config, "AGENT_BACKEND", "claude"),
+            patch.object(config, "AGENT_COMMAND", "claude"),
+            patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "AGENT_GENDER", ""),
+        ]
+        for p in self._patches:
+            p.start()
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
 
     def test_basic_command(self):
         cmd = build_command("test prompt", Path("/tmp"), None)
