@@ -1,8 +1,8 @@
 """File logging for diagnostics (issue #12).
 
 By default the bot does not write logs. Logging is enabled by the command-line
-flag `--log[=level]` when running `python -m claude_tg_bot`. Files land in
-`~/.claude-tg-bot/logs/`. If the launch is in an interactive terminal (tty)
+flag `--log[=level]` when running `python -m pocket_agent`. Files land in
+`~/.pocket-agent/logs/`. If the launch is in an interactive terminal (tty)
 without `--log`, and old logs already exist, the bot asks whether to delete
 them (by default — not to delete).
 """
@@ -22,13 +22,13 @@ from . import i18n
 _LEVELS = {"error": logging.ERROR, "warning": logging.WARNING,
            "warn": logging.WARNING, "info": logging.INFO, "debug": logging.DEBUG}
 
-# Loggers routed to the file: our own claude_tg_bot (bot events) and pyrogram
+# Loggers routed to the file: our own pocket_agent (bot events) and pyrogram
 # (connection errors/retries). Which ones actually land — the level decides.
-_LOGGERS = ("claude_tg_bot", "pyrogram")
+_LOGGERS = ("pocket_agent", "pyrogram")
 
 
 def log_dir() -> Path:
-    return Path.home() / ".claude-tg-bot" / "logs"
+    return Path.home() / ".pocket-agent" / "logs"
 
 
 def parse_level(value: Optional[str]) -> Optional[int]:
@@ -87,8 +87,8 @@ def setup_logging(level: int, path: Path) -> Path:
 
 
 def log_filename() -> Path:
-    """A dated log filename, e.g. claude-tg-bot-2026-09-15.log."""
-    return log_dir() / f"claude-tg-bot-{datetime.now():%Y-%m-%d}.log"
+    """A dated log filename, e.g. pocket-agent-2026-09-15.log."""
+    return log_dir() / f"pocket-agent-{datetime.now():%Y-%m-%d}.log"
 
 
 def old_logs() -> list[Path]:
@@ -96,7 +96,7 @@ def old_logs() -> list[Path]:
     d = log_dir()
     if not d.exists():
         return []
-    return sorted(p for p in d.glob("claude-tg-bot-*.log") if p.is_file())
+    return sorted(p for p in d.glob("pocket-agent-*.log") if p.is_file())
 
 
 def is_tty() -> bool:

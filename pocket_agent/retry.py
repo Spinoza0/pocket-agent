@@ -1,6 +1,6 @@
 """Shared retry mechanism with a growing backoff (issue #6).
 
-Common for long retries (Telegram connection, Claude calls) and overridden by
+Common for long retries (Telegram connection, the agent calls) and overridden by
 short ones (message sending). The pause after the n-th failure grows as
 base * multiplier^(n-1), capped at max.
 """

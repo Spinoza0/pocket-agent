@@ -1,167 +1,56 @@
-"""Launching Claude and parsing its output.
+"""Launching the agent and parsing its output.
 
-The bot calls Claude as a subprocess in print mode (-p) with
---output-format stream-json --verbose, parses the JSONL stream and assembles
-human-readable text to send back to Telegram.
+The bot runs the configured agent CLI (claude or opencode — see AGENT_BACKEND)
+as a subprocess, parses its JSON stream and assembles human-readable text to
+send back to Telegram. The per-backend details (argv, event parsing, session
+storage) live in backends.py; this module owns the subprocess lifecycle
+(streams, timeouts, process-group kill, registry for /kill).
 
-It uses the command line rather than the SDK: the bot provides no interactive
-terminal, so the call is a single pass via -p. The command is configured in
-config.env via CLAUDE_COMMAND and COMMAND_ARGS.
+It uses the command line rather than an SDK: the bot provides no interactive
+terminal, so the call is a single pass. The command is configured in config.env
+via AGENT_COMMAND and COMMAND_ARGS.
 """
 
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import os
 import re
-import shlex
 import signal
-import sys
-import tempfile
 import time
-from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Iterable, Optional
+from typing import Optional
 
 from . import config, i18n
+from .backends import AgentResult, build_command, handle_clear, parse_output
 
-# Claude launch events (command, session id, errors) — to the log file.
-logger = logging.getLogger("claude_tg_bot")
-
-
-def _gender_prompt(gender: str) -> str:
-    return i18n.t(f"gender.prompt_{gender}")
+# Agent launch events (command, session id, errors) — to the log file.
+logger = logging.getLogger("pocket_agent")
 
 
-@dataclass
-class ClaudeResult:
-    text: str = ""
-    session_id: str = ""
-    raw_lines: list[str] = field(default_factory=list)
-    tools: list[str] = field(default_factory=list)
-    exit_code: int = 0
-
-
-def _build_command(
-    prompt: str,
-    cwd: Path,
-    resume_session_id: Optional[str] = None,
-    command_args: Optional[str] = None,
-) -> list[str]:
-    """Build the argv for Claude.
-
-    - With resume_session_id we continue a SPECIFIC session via --resume <id>.
-      An explicit --resume is more reliable than --continue: interactive `claude
-      -c` can't find sessions created via -p (--print), while --resume <id> always
-      finds them.
-    - Without an id — just a fresh -p request: a new session.
-    - Since it's -p (print), the code runs non-interactively; for editing code
-      that's a deliberate limitation of the first version.
-    - command_args — overrides the args set (for a model switch when unavailable).
-      None — the base config.COMMAND_ARGS are used.
-    """
-    cmd = [config.CLAUDE_COMMAND]
-    args = config.COMMAND_ARGS if command_args is None else command_args
-    cmd += shlex.split(args)
-    cmd += ["--print", prompt]
-    if resume_session_id:
-        # Continue a specific session. --resume picks up both the context and the
-        # permissions/history of exactly this id (unlike --continue, which is keyed
-        # to the index of interactive sessions and may not find a session created
-        # via -p).
-        cmd += ["--resume", resume_session_id]
-    # Auto mode: the bot runs Claude non-interactively (-p), and nobody can answer
-    # a permission prompt from the terminal. So we pass the mode from settings
-    # (default bypassPermissions — full auto). Otherwise in -p claude prints a
-    # question ("What do you allow?") and hangs until the timeout without an
-    # answer. The value comes from config, so it can be changed (e.g. acceptEdits)
-    # without editing code.
-    if config.CLAUDE_PERMISSION_MODE:
-        cmd += ["--permission-mode", config.CLAUDE_PERMISSION_MODE]
-    # Only ONE --append-system-prompt is allowed: the CLI keeps the LAST one and
-    # drops the earlier ones, so several separate flags would silently lose every
-    # prompt but the final (e.g. the attachment rule when the gender hint follows).
-    # Merge all of them into a single string instead.
-    system_parts = [
-        config.CLAUDE_SYSTEM_PROMPT,
-        config.ATTACHMENT_SYSTEM_PROMPT,
-        _gender_prompt(config.AGENT_GENDER) if config.AGENT_GENDER else "",
-    ]
-    joined = "\n\n".join(p for p in system_parts if p)
-    if joined:
-        cmd += ["--append-system-prompt", joined]
-    cmd += [
-        "--output-format", "stream-json",
-        "--verbose",
-    ]
-    return cmd
-
-
-def _human_result(lines: Iterable[str]) -> ClaudeResult:
-    res = ClaudeResult()
-    text_parts: list[str] = []
-    for line in lines:
-        line = line.strip()
-        if not line:
-            continue
-        res.raw_lines.append(line)
-        try:
-            event = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-
-        event_type = event.get("type")
-        if event_type == "system":
-            sub = event.get("subtype")
-            res.session_id = event.get("session_id") or res.session_id
-            if sub == "init":
-                continue
-        elif event_type == "assistant":
-            content = event.get("message", {}).get("content", [])
-            for block in content if isinstance(content, list) else []:
-                if block.get("type") == "text":
-                    text_parts.append(block.get("text", ""))
-                elif block.get("type") == "tool_use":
-                    tname = block.get("name", "")
-                    res.tools.append(tname)
-        elif event_type == "user":
-            # There may be a tool_result here; not needed for the readable text
-            continue
-        elif event_type == "result":
-            if not text_parts:
-                text = event.get("result", "")
-                if text:
-                    text_parts.append(text)
-            res.session_id = event.get("session_id") or res.session_id
-            res.exit_code = int(event.get("is_error") or 0)
-
-    res.text = "\n\n".join(p for p in text_parts if p.strip()).strip()
-    return res
-
-
-async def run_claude(
+async def run_agent(
     prompt: str,
     cwd: Path,
     resume_session_id: Optional[str] = None,
     image_paths: Optional[list[Path]] = None,
     proc_registry: Optional[set[int]] = None,
     command_args: Optional[str] = None,
-) -> ClaudeResult:
-    """Launch Claude with a prompt, return the result.
+) -> AgentResult:
+    """Launch the agent with a prompt, return the result.
 
-    resume_session_id — the session id for --resume (continue a specific session).
-    If None — a new session starts (after the answer the id comes back in
-    result.session_id).
+    resume_session_id — the session id to continue (claude --resume / opencode
+    --session). If None — a new session starts (after the answer the id comes
+    back in result.session_id).
 
-    image_paths: paths to image files appended to the prompt as @links (Claude
-    accepts @path as an attachment).
+    image_paths: paths to the attachment files. The claude backend appends them
+    to the prompt as @links (Claude accepts @path as an attachment); the
+    opencode backend passes them via --file.
 
     proc_registry: a pid set that tracks the COLLECTION of processes launched
     specifically by this bot. A pid is added on start and removed on exit. Using
     it the bot can kill ONLY its own processes (the /kill command) without
-    touching foreign/manual Claude sessions.
+    touching foreign/manual agent sessions.
 
     command_args: overrides the argument set (model switch when unavailable).
     None — the base config.COMMAND_ARGS.
@@ -170,34 +59,25 @@ async def run_claude(
     if not cwd.exists():
         raise FileNotFoundError(i18n.t("runner.dir_not_exists", path=cwd))
 
-    final_prompt = prompt.strip()
-    if image_paths:
-        # Add file mentions as @links — this is exactly how Claude recognizes an
-        # attachment in a prompt (also in -p mode). The format "path" in quotes
-        # WITHOUT @ does NOT work: the model sees plain text about a file and
-        # doesn't get the image (verified: with @ the image is described correctly,
-        # without @ Claude tries to read the file via Read/bash). Claude figures
-        # out the type by the extension itself.
-        refs = [f"@{p}" for p in image_paths]
-        if final_prompt:
-            final_prompt = final_prompt + i18n.t("runner.files_attached", refs=", ".join(refs))
-        else:
-            # No prompt (image without a caption): give Claude only the @links,
-            # without text — it sees the attachment itself and keeps it in the
-            # session context. We don't add the "Files (attached)" note, so it
-            # isn't taken as a task.
-            final_prompt = " ".join(refs)
-
-    cmd = _build_command(final_prompt, cwd, resume_session_id, command_args)
-    run_cwd = str(cwd)
-    logger.info("Launching Claude in %s (args set: %s)", run_cwd, command_args or "base")
+    # /clear: claude resets its context itself (the prompt goes through the
+    # normal launch below); opencode sessions are immutable — the backend
+    # deletes the current session and returns an empty result, which the
+    # handlers turn into the localized "context cleared" message.
+    cleared = handle_clear(prompt, cwd)
+    if cleared is not None:
+        logger.info("Cleared the current session in %s (opencode /clear)", cwd)
+        return cleared
 
     # Prompt length limit — protection against giant messages
-    if len(final_prompt) > config.MAX_PROMPT_LENGTH:
-        raise ValueError(i18n.t("runner.prompt_too_long", len=len(final_prompt)))
+    if len(prompt) > config.MAX_PROMPT_LENGTH:
+        raise ValueError(i18n.t("runner.prompt_too_long", len=len(prompt)))
+
+    cmd = build_command(prompt, cwd, resume_session_id, command_args, image_paths)
+    run_cwd = str(cwd)
+    logger.info("Launching the agent in %s (args set: %s)", run_cwd, command_args or "base")
 
     # start_new_session=True — run the subprocess in its OWN session/group.
-    # The wrapper may spawn child processes (e.g. its own proxy server and Claude
+    # The wrapper may spawn child processes (e.g. its own proxy server and the agent
     # itself). If we kill only the parent (proc.kill()), the children become
     # orphaned (PPID→1) and keep hanging, holding downloaded files and ports.
     # Killing the whole GROUP (-pgid) removes them at once.
@@ -207,11 +87,11 @@ async def run_claude(
         stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE,
         start_new_session=True,
-        # Inherit the environment so Claude picks up its own env
+        # Inherit the environment so the agent picks up its own env
         env=os.environ.copy(),
     )
     # Register the cluster pid as "launched by this bot", so /kill can kill only
-    # its own, not every Claude process on the system.
+    # its own, not every agent process on the system.
     if proc_registry is not None:
         proc_registry.add(proc.pid)
 
@@ -273,11 +153,11 @@ async def run_claude(
                 pass
 
     try:
-        if config.CLAUDE_TIMEOUT_SECONDS > 0:
-            # Idle timeout: abort only when Claude has produced NO output for the
+        if config.AGENT_TIMEOUT_SECONDS > 0:
+            # Idle timeout: abort only when the agent has produced NO output for the
             # whole window. A long request that is actively working (still writing)
             # is never cut; only a truly stalled process triggers the timeout.
-            idle_limit = config.CLAUDE_TIMEOUT_SECONDS
+            idle_limit = config.AGENT_TIMEOUT_SECONDS
             while True:
                 remaining = idle_limit - (time.monotonic() - last_activity)
                 if remaining <= 0:
@@ -299,8 +179,8 @@ async def run_claude(
         # Drain the streams so the proxy diagnostics end up in stderr
         await asyncio.gather(*tasks, return_exceptions=True)
         tail = _tail_stderr(err_lines, proc_pid=proc.pid, limit=8)
-        res = ClaudeResult()
-        logger.warning("Claude launch timed out in %s", run_cwd)
+        res = AgentResult()
+        logger.warning("Agent launch timed out in %s", run_cwd)
         res.text = i18n.t("runner.timeout")
         # Mix in the cause from stderr, if the proxy left diagnostics.
         if tail:
@@ -321,7 +201,7 @@ async def run_claude(
         # Guaranteed to drain the streams
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    res = _human_result(out_lines)
+    res = parse_output(out_lines)
     res.exit_code = proc.returncode or res.exit_code
 
     # If the process exited with an error but we got no readable text — show the
@@ -331,7 +211,7 @@ async def run_claude(
         if tail:
             res.text = i18n.t("runner.run_error", code=res.exit_code, tail=tail)
     if res.exit_code != 0:
-        logger.error("Claude launch finished with code %s: %s", res.exit_code,
+        logger.error("Agent launch finished with code %s: %s", res.exit_code,
                      (res.text or "").splitlines()[0][:200] if res.text else "no text")
     return res
 
@@ -386,7 +266,7 @@ def _read_proxy_log(proc_pid: int) -> str:
 # Utilities for Telegram handlers
 # ---------------------------------------------------------------------------
 
-# A marker line Claude prints in its answer for each file to send back as an
+# A marker line the agent prints in its answer for each file to send back as an
 # attachment (see config.ATTACHMENT_SYSTEM_PROMPT).
 _FILE_MARKER_RE = re.compile(r"\[FILE:\s*(.+?)\]")
 

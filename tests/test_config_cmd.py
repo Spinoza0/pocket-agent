@@ -8,7 +8,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import config, commands  # noqa: E402
+from pocket_agent import config, commands  # noqa: E402
 
 
 class TestConfigEditable(unittest.TestCase):
@@ -23,7 +23,7 @@ class TestConfigEditable(unittest.TestCase):
         self.assertTrue(config.is_config_key_editable("sandbox_command"))
 
     def test_non_editable(self):
-        for key in ("API_HASH", "PROXY", "CLAUDE_COMMAND", "COMMAND_ARGS",
+        for key in ("API_HASH", "PROXY", "AGENT_COMMAND", "COMMAND_ARGS",
                     "ALLOWED_USERS", "RETRY_LIMIT", "KEEP_AWAKE", "PROJECTS_ROOT"):
             self.assertFalse(config.is_config_key_editable(key), key)
 

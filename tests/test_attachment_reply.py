@@ -5,9 +5,9 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from claude_tg_bot.reply import _attachment_kind, _send_attachment
-from claude_tg_bot.runner import extract_file_markers
-from claude_tg_bot.handlers import _resolve_attachment_path
+from pocket_agent.reply import _attachment_kind, _send_attachment
+from pocket_agent.runner import extract_file_markers
+from pocket_agent.handlers import _resolve_attachment_path
 
 
 class TestExtractFileMarkers(unittest.TestCase):
@@ -21,15 +21,15 @@ class TestExtractFileMarkers(unittest.TestCase):
 
     def test_multiple_markers(self):
         paths, text = extract_file_markers(
-            "[FILE: a.png]\ntext\n[FILE: .claude_tg_bot_attach/b.mp4]"
+            "[FILE: a.png]\ntext\n[FILE: .pocket_agent_attach/b.mp4]"
         )
-        self.assertEqual(paths, ["a.png", ".claude_tg_bot_attach/b.mp4"])
+        self.assertEqual(paths, ["a.png", ".pocket_agent_attach/b.mp4"])
         self.assertNotIn("[FILE:", text)
         self.assertIn("text", text)
 
     def test_marker_with_spaces_and_path(self):
-        paths, text = extract_file_markers("result: [FILE: .claude_tg_bot_attach/out.png]")
-        self.assertEqual(paths, [".claude_tg_bot_attach/out.png"])
+        paths, text = extract_file_markers("result: [FILE: .pocket_agent_attach/out.png]")
+        self.assertEqual(paths, [".pocket_agent_attach/out.png"])
         self.assertEqual(text, "result:")
 
     def test_empty_text(self):
@@ -112,7 +112,7 @@ class TestSendAttachment(unittest.TestCase):
         # When every retry fails _run_with_retry returns None -> an error string.
         client = mock.AsyncMock()
         path = Path("/tmp/a.png")
-        with mock.patch("claude_tg_bot.reply._run_with_retry", new=mock.AsyncMock(return_value=None)):
+        with mock.patch("pocket_agent.reply._run_with_retry", new=mock.AsyncMock(return_value=None)):
             err = self._run(_send_attachment(client, self._message(), path))
         self.assertIsInstance(err, str)
         self.assertTrue(err)
@@ -120,12 +120,12 @@ class TestSendAttachment(unittest.TestCase):
     def test_failure_logs_real_reason(self):
         # The exact Telegram/API reason (currently swallowed into a generic error)
         # must be logged so a rejected file is diagnosable.
-        import claude_tg_bot.reply as rp
+        import pocket_agent.reply as rp
         client = mock.AsyncMock()
         client.send_voice = mock.AsyncMock(side_effect=RuntimeError("VOICE_MESSAGE_TOO_BIG"))
         path = Path("/tmp/a.ogg")
         with mock.patch.object(rp.config, "MESSAGE_RETRY_LIMIT", 1):
-            with self.assertLogs("claude_tg_bot", level="WARNING") as cm:
+            with self.assertLogs("pocket_agent", level="WARNING") as cm:
                 err = self._run(_send_attachment(client, self._message(), path))
         self.assertIsInstance(err, str)
         self.assertTrue(any("VOICE_MESSAGE_TOO_BIG" in m for m in cm.output))
@@ -144,8 +144,8 @@ class TestResolveAttachmentPath(unittest.TestCase):
         with TemporaryDirectory() as d:
             project = Path(d)
             self.assertEqual(
-                _resolve_attachment_path(project, ".claude_tg_bot_attach/a.png"),
-                (project / ".claude_tg_bot_attach" / "a.png").resolve(),
+                _resolve_attachment_path(project, ".pocket_agent_attach/a.png"),
+                (project / ".pocket_agent_attach" / "a.png").resolve(),
             )
 
     def test_absolute_rejected(self):

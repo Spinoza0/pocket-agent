@@ -7,8 +7,8 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
-from claude_tg_bot import client  # noqa: E402
-from claude_tg_bot import config  # noqa: E402
+from pocket_agent import client  # noqa: E402
+from pocket_agent import config  # noqa: E402
 
 
 class _FakeClient:

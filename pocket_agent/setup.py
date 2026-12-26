@@ -1,7 +1,7 @@
 """Interactive setup: create/edit config.env (issue #4).
 
 Run by the setup.sh wrapper from the project root. Asks for settings by group
-(mandatory and optional) and creates ~/.claude-tg-bot/config.env.
+(mandatory and optional) and creates ~/.pocket-agent/config.env.
 If the file already exists it does not overwrite but edits: makes a copy
 config.env.bak, shows the current value (Enter — keep), replaces on new input.
 """
@@ -16,8 +16,8 @@ from . import i18n
 
 from .commands import RESERVED_COMMANDS
 
-# Config directory and config.env file (live in ~/.claude-tg-bot/, next to sandbox).
-_CFG_DIR = Path.home() / ".claude-tg-bot"
+# Config directory and config.env file (live in ~/.pocket-agent/, next to sandbox).
+_CFG_DIR = Path.home() / ".pocket-agent"
 _CFG_PATH = _CFG_DIR / "config.env"
 
 # Each setting: (key, mandatory?, default, hint for the prompt).
@@ -33,7 +33,8 @@ DEFAULT_CHOICES = {
     "KEEP_AWAKE": ["true", "false"],
     "AUTO_DELETE_ATTACH": ["true", "false"],
     "DELETE_MODE": ["trash", "permanent"],
-    "CLAUDE_PERMISSION_MODE": ["bypassPermissions", "acceptEdits", "plan", "default"],
+    "AGENT_BACKEND": ["claude", "opencode"],
+    "AGENT_PERMISSION_MODE": ["bypassPermissions", "acceptEdits", "plan", "default"],
     "AGENT_GENDER": ["male", "female"],
     "AUTH_CODE_MODE": ["auto", "sms", "call"],
 }
@@ -54,20 +55,21 @@ GROUPS = [
         ("ALLOWED_USERS", True, "", "user_id of those the bot answers (comma-separated). Empty — bot is closed"),
         ("ALLOWED_CHAT_IDS", False, "", "chat_id where the bot answers. Empty — only Saved Messages"),
     ]),
-    ("Claude launch", [
-        ("CLAUDE_COMMAND", True, "claude", "Claude (or wrapper) launch command, e.g. claude-cline"),
-        ("COMMAND_ARGS", False, "", "Extra args for CLAUDE_COMMAND (e.g. --provider openai-compatible)"),
+    ("Agent launch", [
+        ("AGENT_BACKEND", True, "claude", "Agent backend: claude or opencode (one per installation)"),
+        ("AGENT_COMMAND", True, "claude", "Agent launch command (claude, opencode, or a wrapper, e.g. claude-cline)"),
+        ("COMMAND_ARGS", False, "", "Extra args for AGENT_COMMAND (e.g. --provider openai-compatible)"),
         ("COMMAND_ARGS_ALTERNATIVE", False, "", "Alternative args to switch the model when it is unavailable"),
-        ("CLAUDE_PERMISSION_MODE", False, "bypassPermissions", "Permission mode for -p (bypassPermissions/acceptEdits/plan/default)"),
-        ("CLAUDE_SYSTEM_PROMPT", False, "", "System prompt (--append-system-prompt). Empty — default"),
+        ("AGENT_PERMISSION_MODE", False, "bypassPermissions", "Permission mode, claude backend only (bypassPermissions/acceptEdits/plan/default)"),
+        ("AGENT_SYSTEM_PROMPT", False, "", "System prompt. Empty — default"),
     ]),
     ("Sandbox and projects", [
         ("SANDBOX_COMMAND", False, "@helpbot", "Trigger to run the sandbox in any chat, e.g. @helpbot"),
-        ("SANDBOX_ROOT", False, "", "Sandbox folder (@helpbot). Empty — ~/.claude-tg-bot/sandbox"),
+        ("SANDBOX_ROOT", False, "", "Sandbox folder (@helpbot). Empty — ~/.pocket-agent/sandbox"),
         ("PROJECTS_ROOT", True, "", "Root of projects the bot is allowed to work in"),
     ]),
     ("Behavior / cleanup", [
-        ("AUTO_DELETE_ATTACH", False, "false", "Auto-delete an attachment after sending to claude (true/false)"),
+        ("AUTO_DELETE_ATTACH", False, "false", "Auto-delete an attachment after sending to the agent (true/false)"),
         ("DELETE_MODE", False, "trash", "Where to delete an attachment (trash/permanent)"),
         ("KEEP_AWAKE", False, "false", "Keep the laptop awake while the bot runs (true/false). Prevents sleep dropping the network and making the bot stop answering"),
         ("KEEP_AWAKE_COMMAND", False, "caffeinate -i -m", "Command + args to keep the system awake when KEEP_AWAKE is true. Empty or not on PATH — the bot runs without it"),
@@ -76,7 +78,7 @@ GROUPS = [
 
 # Settings not asked about (they have sensible defaults) — written as-is.
 DEFAULTS = {
-    "CLAUDE_TIMEOUT_SECONDS": "600",
+    "AGENT_TIMEOUT_SECONDS": "600",
     "MAX_PROMPT_LENGTH": "8000",
     "RETRY_LIMIT": "5",
     "RETRY_BASE_DELAY": "60",
@@ -114,9 +116,16 @@ def _reserved_collision(value: str) -> bool:
 
 def _load_existing() -> dict[str, str]:
     """Read current config.env values (if the file exists)."""
-    # Legacy configs stored the proxy under MT_PROXY; map it to PROXY here so the
-    # setup flow carries the value over without the user re-entering it.
-    legacy_keys = {"MT_PROXY": "PROXY"}
+    # Legacy configs stored the proxy under MT_PROXY and the agent settings
+    # under CLAUDE_*; map them to the new keys here so the setup flow carries
+    # the values over without the user re-entering them.
+    legacy_keys = {
+        "MT_PROXY": "PROXY",
+        "CLAUDE_COMMAND": "AGENT_COMMAND",
+        "CLAUDE_SYSTEM_PROMPT": "AGENT_SYSTEM_PROMPT",
+        "CLAUDE_PERMISSION_MODE": "AGENT_PERMISSION_MODE",
+        "CLAUDE_TIMEOUT_SECONDS": "AGENT_TIMEOUT_SECONDS",
+    }
     result: dict[str, str] = {}
     if not _CFG_PATH.is_file():
         return result
@@ -180,7 +189,7 @@ def _ask(key: str, hint: str, current: str, default: str, required: bool,
 def _render_lines(values: dict[str, str]) -> list[str]:
     """Build config.env lines by group, with hint comments."""
     lines = [
-        "# config.env — generated by the setup script (claude_tg_bot/setup.py).",
+        "# config.env — generated by the setup script (pocket_agent/setup.py).",
         "# Full list of options and explanations — see config.env.example.",
         "",
     ]
@@ -225,6 +234,11 @@ def main() -> None:
         for key, required, default, hint in settings:
             current = existing.get(key, "")
             choices = lang_choices.get(key) or DEFAULT_CHOICES.get(key)
+            # The launch-command default follows the chosen backend.
+            if key == "AGENT_COMMAND":
+                default = ("opencode"
+                           if values.get("AGENT_BACKEND", "claude") == "opencode"
+                           else "claude")
             values[key] = _ask(key, hint, current, default, required,
                                choices=choices)
             if key == "BOT_LANG" and values[key]:

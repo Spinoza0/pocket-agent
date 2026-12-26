@@ -8,14 +8,14 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from claude_tg_bot import log
+from pocket_agent import log
 
 
 class TestParseLogFlag(unittest.TestCase):
     """parse_log_flag parses the --log[=level] flag from argv."""
 
     def test_no_flag_disabled(self):
-        enabled, level = log.parse_log_flag(["python", "-m", "claude_tg_bot"])
+        enabled, level = log.parse_log_flag(["python", "-m", "pocket_agent"])
         self.assertFalse(enabled)
         self.assertEqual(level, logging.ERROR)
 
@@ -74,7 +74,7 @@ class TestSetupLogging(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             log_path = Path(tmp) / "bot.log"
             returned = log.setup_logging(logging.INFO, log_path)
-            logger = logging.getLogger("claude_tg_bot")
+            logger = logging.getLogger("pocket_agent")
             self.assertTrue(log_path.exists())
             self.assertEqual(returned, log_path)
             self.assertTrue(any(isinstance(h, logging.FileHandler) for h in logger.handlers))
@@ -87,7 +87,7 @@ class TestSetupLogging(unittest.TestCase):
 class TestOldLogsAndCleanup(unittest.TestCase):
     """old_logs and maybe_cleanup_old_logs."""
 
-    def _make_logs(self, tmp, names=("claude-tg-bot-2026-09-15.log",)):
+    def _make_logs(self, tmp, names=("pocket-agent-2026-09-15.log",)):
         d = Path(tmp)
         d.mkdir(parents=True, exist_ok=True)
         for n in names:
@@ -96,23 +96,23 @@ class TestOldLogsAndCleanup(unittest.TestCase):
 
     def test_old_logs_lists_only_log_files(self):
         with tempfile.TemporaryDirectory() as tmp:
-            d = self._make_logs(tmp, ["claude-tg-bot-a.log", "other.txt"])
+            d = self._make_logs(tmp, ["pocket-agent-a.log", "other.txt"])
             with mock.patch.object(log, "log_dir", return_value=d):
                 logs = log.old_logs()
-            self.assertEqual([p.name for p in logs], ["claude-tg-bot-a.log"])
+            self.assertEqual([p.name for p in logs], ["pocket-agent-a.log"])
 
 
 class TestParseNoProxy(unittest.TestCase):
     """parse_no_proxy: the --no-proxy CLI switch."""
 
     def test_absent_is_false(self):
-        self.assertFalse(log.parse_no_proxy(["claude-tg-bot", "--log"]))
+        self.assertFalse(log.parse_no_proxy(["pocket-agent", "--log"]))
 
     def test_present_is_true(self):
-        self.assertTrue(log.parse_no_proxy(["claude-tg-bot", "--no-proxy"]))
+        self.assertTrue(log.parse_no_proxy(["pocket-agent", "--no-proxy"]))
 
     def test_present_alongside_log(self):
-        self.assertTrue(log.parse_no_proxy(["claude-tg-bot", "--log=DEBUG", "--no-proxy"]))
+        self.assertTrue(log.parse_no_proxy(["pocket-agent", "--log=DEBUG", "--no-proxy"]))
 
 
 class TestAskYesNo(unittest.TestCase):

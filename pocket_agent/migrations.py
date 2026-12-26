@@ -53,6 +53,20 @@ MIGRATIONS: list[tuple[str, Callable[[list[str]], list[str]]]] = [
     ("# migrated: mt_proxy_to_proxy",
      lambda lines: _rename_key(lines, "MT_PROXY", "PROXY",
                                "# migrated: mt_proxy_to_proxy")),
+    # Legacy CLAUDE_* keys -> AGENT_* (the bot drives claude or opencode, so the
+    # agent settings are no longer named after claude).
+    ("# migrated: claude_command_to_agent_command",
+     lambda lines: _rename_key(lines, "CLAUDE_COMMAND", "AGENT_COMMAND",
+                               "# migrated: claude_command_to_agent_command")),
+    ("# migrated: claude_system_prompt_to_agent_system_prompt",
+     lambda lines: _rename_key(lines, "CLAUDE_SYSTEM_PROMPT", "AGENT_SYSTEM_PROMPT",
+                               "# migrated: claude_system_prompt_to_agent_system_prompt")),
+    ("# migrated: claude_permission_mode_to_agent_permission_mode",
+     lambda lines: _rename_key(lines, "CLAUDE_PERMISSION_MODE", "AGENT_PERMISSION_MODE",
+                               "# migrated: claude_permission_mode_to_agent_permission_mode")),
+    ("# migrated: claude_timeout_to_agent_timeout",
+     lambda lines: _rename_key(lines, "CLAUDE_TIMEOUT_SECONDS", "AGENT_TIMEOUT_SECONDS",
+                               "# migrated: claude_timeout_to_agent_timeout")),
 ]
 
 
@@ -79,7 +93,7 @@ def promote_env_legacy() -> None:
 
 if __name__ == "__main__":
     # Called from the launch script before the bot starts: python -m
-    # claude_tg_bot.migrations <config.env>. Keeps config.env migration out of the
+    # pocket_agent.migrations <config.env>. Keeps config.env migration out of the
     # main code path so new migrations are added here, not in config.
     import sys
 

@@ -10,7 +10,8 @@ from pyrogram.types import Message
 
 from . import config, i18n, sandbox
 from .runner import format_command_hint
-from .sessions import find_latest_session, is_safe_project_name, store
+from .backends import find_latest_session
+from .sessions import is_safe_project_name, store
 from .access import _author
 from .process import _active_tasks, _bot_proc_pids, kill_bot_procs
 from .attach import _delete_path, _dir_size, _fmt_bytes
@@ -123,11 +124,11 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         await _handle_config(message, parts)
 
     elif cmd == "/kill":
-        # Kill ONLY hung claude clusters launched BY THIS bot.
+        # Kill ONLY hung agent clusters launched BY THIS bot.
         # We don't touch foreign/manual sessions (they are not in _bot_proc_pids).
         killed, errs = kill_bot_procs()
         # Cancel the background tasks so _run_and_reply reaches finally and
-        # cleans up files, and run_claude kills its child processes.
+        # cleans up files, and run_agent kills its child processes.
         for t in list(_active_tasks):
             t.cancel()
         msg = i18n.t("cmd.killed", killed=killed)
@@ -136,7 +137,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         await _reply(message, msg)
 
     elif cmd == "/clearattach":
-        # Delete downloaded attachments (.claude_tg_bot_attach) in the current dir.
+        # Delete downloaded attachments (.pocket_agent_attach) in the current dir.
         # To trash or permanently — per DELETE_MODE. Report how many were deleted.
         await _clear_attach(message, active, sandbox=sandbox, root=str(root))
 
@@ -235,7 +236,7 @@ async def _handle_config(message, parts: list[str]):
 async def _clear_attach(message, active: str, sandbox: bool = False, root: str = "", silent: bool = False):
     """/clearattach command: delete the current project's downloaded attachments.
 
-    Removes the .claude_tg_bot_attach subfolder inside the active directory as a
+    Removes the .pocket_agent_attach subfolder inside the active directory as a
     whole (including an empty one — so no traces stay), per DELETE_MODE. Counts
     how many files and how much space is freed.
 
@@ -244,7 +245,7 @@ async def _clear_attach(message, active: str, sandbox: bool = False, root: str =
     clean"). If the folder was empty — delete it and report that too.
     """
     base = Path(active) if active else Path(root)
-    attach_dir = base / ".claude_tg_bot_attach"
+    attach_dir = base / ".pocket_agent_attach"
 
     if not attach_dir.exists():
         if not silent:
@@ -278,10 +279,10 @@ async def _clear_attach(message, active: str, sandbox: bool = False, root: str =
 async def _attach_size(message, active: str, root: str = ""):
     """/attachsize command: show the count and size of downloaded attachments.
 
-    Deletes nothing — only a report over the active directory's .claude_tg_bot_attach.
+    Deletes nothing — only a report over the active directory's .pocket_agent_attach.
     """
     base = Path(active) if active else Path(root)
-    attach_dir = base / ".claude_tg_bot_attach"
+    attach_dir = base / ".pocket_agent_attach"
 
     if not attach_dir.exists() or not any(attach_dir.iterdir()):
         await _reply(message, i18n.t("cmd.attach_size_none"))

@@ -1,4 +1,4 @@
-"""Entry point: python -m claude_tg_bot (or python3 claude_tg_bot/__main__.py)."""
+"""Entry point: python -m pocket_agent (or python3 pocket_agent/__main__.py)."""
 
 import asyncio
 

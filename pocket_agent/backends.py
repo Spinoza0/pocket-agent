@@ -1,0 +1,374 @@
+"""Agent backends — how each supported agent CLI is launched, parsed and resumed.
+
+One backend per installation, chosen by config.AGENT_BACKEND ("claude" or
+"opencode"). A backend provides four things:
+
+  build_command       — argv for ONE agent call (prompt, resume id, files);
+  parse_output        — the CLI's stdout events -> text + session id;
+  find_latest_session — the newest session id of a project dir (or None);
+  handle_clear        — /clear handling (None = the CLI resets the context itself).
+
+Session continuation works both ways "computer <-> bot": each CLI stores its
+sessions where its own TUI/CLI stores them (claude: ~/.claude/projects JSONL
+files; opencode: the shared background-service database used by the TUI too),
+so a session started in the terminal is picked up here and a session started
+here is visible in the terminal — with the same agent only.
+"""
+
+from __future__ import annotations
+
+import json
+import shlex
+import subprocess
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Iterable, Optional
+
+from . import config, i18n
+
+
+@dataclass
+class AgentResult:
+    text: str = ""
+    session_id: str = ""
+    raw_lines: list[str] = field(default_factory=list)
+    tools: list[str] = field(default_factory=list)
+    exit_code: int = 0
+
+
+def _gender_prompt(gender: str) -> str:
+    return i18n.t(f"gender.prompt_{gender}")
+
+
+def _system_prompt() -> str:
+    """The system parts merged into one string (user prompt + attachment rule +
+    gender hint). The claude backend sends them via a single
+    --append-system-prompt (the CLI keeps only the LAST such flag and drops the
+    earlier ones), the opencode backend has no system-prompt flag at all and
+    prepends them to the user prompt instead."""
+    parts = [
+        config.AGENT_SYSTEM_PROMPT,
+        config.ATTACHMENT_SYSTEM_PROMPT,
+        _gender_prompt(config.AGENT_GENDER) if config.AGENT_GENDER else "",
+    ]
+    return "\n\n".join(p for p in parts if p)
+
+
+# ---------------------------------------------------------------------------
+# claude backend
+# ---------------------------------------------------------------------------
+
+def claude_project_dir(cwd: Path) -> Path:
+    """Directory where Claude stores JSONL sessions for a given cwd.
+
+    Claude keeps sessions in ~/.claude/projects/<slug-cwd>/<session_id>.jsonl.
+    The slug is a normalized path: '/' -> '-', then truncated. Here we simply
+    reproduce that path so we can check whether a session exists.
+    """
+    cls_projects = Path.home() / ".claude" / "projects"
+    # Claude builds the slug from the absolute path: '/' and '.' (e.g. in
+    # john.doe, .claude) both become '-'. Previously '.' was mapped to '_',
+    # so the slug didn't match, has_session looked for a nonexistent directory,
+    # and --continue was never passed — each session started over.
+    slug = str(cwd.resolve()).replace("/", "-").replace(".", "-")[:80]
+    return cls_projects / slug
+
+
+def claude_has_session(cwd: Path) -> bool:
+    """Whether there is any Claude session in the cwd directory.
+
+    Checks for a .jsonl in ~/.claude/projects/<slug-cwd>/.
+    """
+    d = claude_project_dir(cwd)
+    if not d.exists():
+        return False
+    try:
+        return any(d.glob("*.jsonl"))
+    except OSError:
+        return False
+
+
+def _claude_latest_session(cwd: Path) -> Optional[str]:
+    """The session_id of the newest Claude session in the cwd directory, or None.
+
+    Returns the name (without extension) of the newest .jsonl by mtime inside
+    ~/.claude/projects/<slug-cwd>/. That's the session_id which can be passed to
+    --resume. If there are no sessions — None (a new one will start).
+    """
+    d = claude_project_dir(cwd)
+    if not d.exists():
+        return None
+    try:
+        files = [p for p in d.glob("*.jsonl") if p.is_file()]
+    except OSError:
+        return None
+    if not files:
+        return None
+    newest = max(files, key=lambda p: p.stat().st_mtime)
+    return newest.stem
+
+
+def _claude_build_command(
+    prompt: str,
+    cwd: Path,
+    resume_session_id: Optional[str],
+    command_args: Optional[str],
+    image_paths: Optional[list[Path]],
+) -> list[str]:
+    """Build the argv for the claude CLI.
+
+    - With resume_session_id we continue a SPECIFIC session via --resume <id>.
+      An explicit --resume is more reliable than --continue: interactive `claude
+      -c` can't find sessions created via -p (--print), while --resume <id> always
+      finds them.
+    - Without an id — just a fresh -p request: a new session.
+    - command_args — overrides the args set (for a model switch when unavailable).
+      None — the base config.COMMAND_ARGS are used.
+    """
+    final_prompt = prompt.strip()
+    if image_paths:
+        # Add file mentions as @links — this is exactly how Claude recognizes an
+        # attachment in a prompt (also in -p mode). The format "path" in quotes
+        # WITHOUT @ does NOT work: the model sees plain text about a file and
+        # doesn't get the image (verified: with @ the image is described correctly,
+        # without @ Claude tries to read the file via Read/bash). Claude figures
+        # out the type by the extension itself.
+        refs = [f"@{p}" for p in image_paths]
+        if final_prompt:
+            final_prompt = final_prompt + i18n.t("runner.files_attached", refs=", ".join(refs))
+        else:
+            # No prompt (image without a caption): give Claude only the @links,
+            # without text — it sees the attachment itself and keeps it in the
+            # session context. We don't add the "Files (attached)" note, so it
+            # isn't taken as a task.
+            final_prompt = " ".join(refs)
+
+    cmd = [config.AGENT_COMMAND]
+    args = config.COMMAND_ARGS if command_args is None else command_args
+    cmd += shlex.split(args)
+    cmd += ["--print", final_prompt]
+    if resume_session_id:
+        # Continue a specific session. --resume picks up both the context and the
+        # permissions/history of exactly this id (unlike --continue, which is keyed
+        # to the index of interactive sessions and may not find a session created
+        # via -p).
+        cmd += ["--resume", resume_session_id]
+    # Auto mode: the bot runs Claude non-interactively (-p), and nobody can answer
+    # a permission prompt from the terminal. So we pass the mode from settings
+    # (default bypassPermissions — full auto). Otherwise in -p claude prints a
+    # question ("What do you allow?") and hangs until the timeout without an
+    # answer. The value comes from config, so it can be changed (e.g. acceptEdits)
+    # without editing code.
+    if config.AGENT_PERMISSION_MODE:
+        cmd += ["--permission-mode", config.AGENT_PERMISSION_MODE]
+    joined = _system_prompt()
+    if joined:
+        cmd += ["--append-system-prompt", joined]
+    cmd += [
+        "--output-format", "stream-json",
+        "--verbose",
+    ]
+    return cmd
+
+
+def _claude_parse(lines: Iterable[str]) -> AgentResult:
+    res = AgentResult()
+    text_parts: list[str] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        res.raw_lines.append(line)
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        event_type = event.get("type")
+        if event_type == "system":
+            sub = event.get("subtype")
+            res.session_id = event.get("session_id") or res.session_id
+            if sub == "init":
+                continue
+        elif event_type == "assistant":
+            content = event.get("message", {}).get("content", [])
+            for block in content if isinstance(content, list) else []:
+                if block.get("type") == "text":
+                    text_parts.append(block.get("text", ""))
+                elif block.get("type") == "tool_use":
+                    tname = block.get("name", "")
+                    res.tools.append(tname)
+        elif event_type == "user":
+            # There may be a tool_result here; not needed for the readable text
+            continue
+        elif event_type == "result":
+            if not text_parts:
+                text = event.get("result", "")
+                if text:
+                    text_parts.append(text)
+            res.session_id = event.get("session_id") or res.session_id
+            res.exit_code = int(event.get("is_error") or 0)
+
+    res.text = "\n\n".join(p for p in text_parts if p.strip()).strip()
+    return res
+
+
+# ---------------------------------------------------------------------------
+# opencode backend
+# ---------------------------------------------------------------------------
+
+def _opencode_latest_session(cwd: Path) -> Optional[str]:
+    """The newest opencode session id of the project directory, or None.
+
+    `opencode session list` prints the project's top-level sessions, newest
+    first. All opencode clients (TUI, `run`, `serve`) share ONE background
+    service and its database (~/.local/share/opencode/opencode.db), so a
+    session started in the terminal appears here and `run -s <id>` continues
+    it — and vice versa.
+    """
+    cmd = [config.AGENT_COMMAND, "session", "list", "--format", "json", "-n", "1"]
+    try:
+        proc = subprocess.run(
+            cmd, cwd=str(cwd), capture_output=True, text=True, timeout=15,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if proc.returncode != 0:
+        return None
+    try:
+        sessions = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    if isinstance(sessions, list) and sessions:
+        sid = sessions[0].get("id")
+        return str(sid) if sid else None
+    return None
+
+
+def _opencode_build_command(
+    prompt: str,
+    cwd: Path,
+    resume_session_id: Optional[str],
+    command_args: Optional[str],
+    image_paths: Optional[list[Path]],
+) -> list[str]:
+    """Build the argv for `opencode run`.
+
+    --auto auto-approves permissions: the bot has no terminal, so nobody could
+    answer a permission prompt (the opencode analogue of claude's
+    bypassPermissions; AGENT_PERMISSION_MODE is claude-only and ignored here).
+    `opencode run` has no system-prompt flag, so the system parts are prepended
+    to the user prompt instead (see _system_prompt).
+    """
+    cmd = [config.AGENT_COMMAND]
+    args = config.COMMAND_ARGS if command_args is None else command_args
+    cmd += shlex.split(args)
+    cmd += ["run", "--format", "json", "--auto"]
+    if resume_session_id:
+        cmd += ["--session", resume_session_id]
+    for p in image_paths or []:
+        cmd += ["--file", str(p)]
+    text = prompt.strip()
+    joined = _system_prompt()
+    if joined:
+        text = f"{joined}\n\n{text}" if text else joined
+    # An empty message is allowed when files are attached (opencode run [message])
+    if text:
+        cmd.append(text)
+    return cmd
+
+
+def _opencode_parse(lines: Iterable[str]) -> AgentResult:
+    """Parse the `--format json` event stream (one JSON object per line).
+
+    Every event carries sessionID; answer text lives in the "text" parts.
+    """
+    res = AgentResult()
+    text_parts: list[str] = []
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        res.raw_lines.append(line)
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+
+        sid = event.get("sessionID")
+        if sid:
+            res.session_id = str(sid)
+        part = event.get("part")
+        if not isinstance(part, dict):
+            continue
+        ptype = part.get("type")
+        if ptype == "text":
+            text = part.get("text", "")
+            if text:
+                text_parts.append(text)
+        elif ptype == "tool":
+            tname = part.get("tool", "")
+            if tname:
+                res.tools.append(tname)
+
+    res.text = "\n\n".join(p for p in text_parts if p.strip()).strip()
+    return res
+
+
+def _opencode_clear(cwd: Path) -> AgentResult:
+    """/clear for opencode: sessions are immutable, so delete the current one.
+
+    The next message then finds no session and starts a new one. The returned
+    result has empty text on purpose — the handlers turn an empty /clear answer
+    into the localized "context cleared" message (handlers.clear_done_prompt).
+    """
+    sid = _opencode_latest_session(cwd)
+    if sid:
+        try:
+            subprocess.run(
+                [config.AGENT_COMMAND, "session", "delete", sid],
+                cwd=str(cwd), capture_output=True, timeout=15,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return AgentResult()
+
+
+# ---------------------------------------------------------------------------
+# dispatch by config.AGENT_BACKEND
+# ---------------------------------------------------------------------------
+
+def build_command(
+    prompt: str,
+    cwd: Path,
+    resume_session_id: Optional[str] = None,
+    command_args: Optional[str] = None,
+    image_paths: Optional[list[Path]] = None,
+) -> list[str]:
+    if config.AGENT_BACKEND == "opencode":
+        return _opencode_build_command(prompt, cwd, resume_session_id, command_args, image_paths)
+    return _claude_build_command(prompt, cwd, resume_session_id, command_args, image_paths)
+
+
+def parse_output(lines: Iterable[str]) -> AgentResult:
+    if config.AGENT_BACKEND == "opencode":
+        return _opencode_parse(lines)
+    return _claude_parse(lines)
+
+
+def find_latest_session(cwd: Path) -> Optional[str]:
+    if config.AGENT_BACKEND == "opencode":
+        return _opencode_latest_session(cwd)
+    return _claude_latest_session(cwd)
+
+
+def handle_clear(prompt: str, cwd: Path) -> Optional[AgentResult]:
+    """/clear interception. Returns None when the CLI handles /clear itself.
+
+    claude resets its own session context via the /clear prompt, so it returns
+    None (the prompt goes through the normal launch). opencode sessions cannot
+    be reset in place — the current session is deleted instead.
+    """
+    if config.AGENT_BACKEND == "opencode" and prompt.strip() == "/clear":
+        return _opencode_clear(cwd)
+    return None

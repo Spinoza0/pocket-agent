@@ -1,7 +1,7 @@
 # ================================================================
 # lib/env.sh — shared environment setup for the project's bash scripts.
 #
-# Sourced via `source lib/env.sh` from claude-tg-bot and claude-tg-bot-setup.
+# Sourced via `source lib/env.sh` from pocket-agent and pocket-agent-setup.
 # Sets PROJECT_DIR (repo root), VENV, and the setup_env() function, which
 # picks a suitable Python (>=3.10), creates a venv and installs the
 # dependencies from requirements.txt (if missing).
@@ -10,19 +10,19 @@
 # so as not to change the caller's behavior.
 # ================================================================
 
-# The project root — the directory holding lib/ and claude-tg-bot.
+# The project root — the directory holding lib/ and pocket-agent.
 PROJECT_DIR="${PROJECT_DIR:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 VENV="$PROJECT_DIR/.venv"
 
-# --- Localization (shared locale file, as in claude_tg_bot/i18n.py) ---------
-# Console strings come from claude_tg_bot/locale/<lang>.json via python3, so that
+# --- Localization (shared locale file, as in pocket_agent/i18n.py) ---------
+# Console strings come from pocket_agent/locale/<lang>.json via python3, so that
 # bash and Python read ONE source. The language comes from BOT_LANG in config.env
 # (default en).
 
 # Pick the language: BOT_LANG from the passed config or from the standard places.
 lib_lang() {
     local lang="" cfg
-    for cfg in "${LIB_CONFIG_ENV:-}" "$HOME/.claude-tg-bot/config.env" "$PROJECT_DIR/config.env"; do
+    for cfg in "${LIB_CONFIG_ENV:-}" "$HOME/.pocket-agent/config.env" "$PROJECT_DIR/config.env"; do
         [ -n "$cfg" ] && [ -f "$cfg" ] || continue
         lang="$(grep -E '^BOT_LANG=' "$cfg" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d '"' | tr '[:upper:]' '[:lower:]' || true)"
         [ -n "$lang" ] && break
@@ -42,7 +42,7 @@ lib_msg() {
     "$py" - "$base" "$lang" "$key" <<'PY'
 import json, os, sys
 base, lang, key = sys.argv[1], sys.argv[2], sys.argv[3]
-d = os.path.join(base, 'claude_tg_bot', 'locale')
+d = os.path.join(base, 'pocket_agent', 'locale')
 def load(c):
     try:
         return json.load(open(os.path.join(d, c + '.json'), encoding='utf-8'))

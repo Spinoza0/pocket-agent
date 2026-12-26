@@ -10,7 +10,7 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot.reply_context import (  # noqa: E402
+from pocket_agent.reply_context import (  # noqa: E402
     MAX_QUOTE_DEPTH,
     QUOTE_TEXT_MAX_LEN,
     _type_kind,
@@ -112,7 +112,7 @@ class TestCollectReplyContext(unittest.TestCase):
         self.assertIn("…", rc.text_block)
 
     def _run(self, message, cwd):
-        with mock.patch("claude_tg_bot.reply_context._sniff_image_ext", return_value=".img"):
+        with mock.patch("pocket_agent.reply_context._sniff_image_ext", return_value=".img"):
             # Use asyncio to run the async collector.
             import asyncio
             return asyncio.run(collect_reply_context(message, cwd))

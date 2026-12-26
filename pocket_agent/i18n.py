@@ -97,7 +97,7 @@ def ensure_available() -> None:
         raise RuntimeError(
             f"No language files found in {_LOCALE_DIR}. Cannot start: neither the "
             f"configured language ({_LANG or 'unset'}) nor English (en.json) is "
-            "available. Ship at least one locale file (e.g. claude_tg_bot/"
+            "available. Ship at least one locale file (e.g. pocket_agent/"
             "locale/en.json)."
         )
 

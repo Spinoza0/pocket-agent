@@ -1,8 +1,8 @@
-"""Reply quote context: feed the quoted message content (text + attachments) to Claude.
+"""Reply quote context: feed the quoted message content (text + attachments) to the agent.
 
 When the user replies to a message, we walk the quote chain upwards
 (message.reply_to_message → its own reply_to_message → ...) and collect a
-context block + the quoted attachments, so Claude sees both the user's question
+context block + the quoted attachments, so the agent sees both the user's question
 and what it refers to.
 """
 
@@ -35,7 +35,7 @@ QUOTE_TEXT_MAX_LEN = 4000
 
 @dataclass
 class ReplyContext:
-    """The quoted context to feed Claude alongside the user's own text."""
+    """The quoted context to feed the agent alongside the user's own text."""
 
     text_block: str = ""      # the ready prompt block (type + text + paths)
     image_paths: list = field(default_factory=list)  # downloaded quoted attachments
@@ -97,15 +97,15 @@ async def _download_quoted_attachment(msg: Message, attach_dir: Path) -> Optiona
 async def collect_reply_context(message: Message, cwd: Path) -> ReplyContext:
     """Walk the quote chain and build the context block + quoted attachment paths.
 
-    cwd — Claude's working directory (the project root); the quoted attachments
-    are downloaded into its `.claude_tg_bot_attach` subfolder (same cleanup rules
+    cwd — the agent's working directory (the project root); the quoted attachments
+    are downloaded into its `.pocket_agent_attach` subfolder (same cleanup rules
     as the current-message attachments).
     """
     quoted = getattr(message, "reply_to_message", None)
     if quoted is None:
         return ReplyContext(has_reply=False)
 
-    attach_dir = cwd / ".claude_tg_bot_attach"
+    attach_dir = cwd / ".pocket_agent_attach"
     attach_dir.mkdir(parents=True, exist_ok=True)
 
     parts: list[str] = []
@@ -132,7 +132,7 @@ async def collect_reply_context(message: Message, cwd: Path) -> ReplyContext:
             if textual:
                 body = _truncate(textual)
 
-        # Download the quoted attachment (if any) so Claude can read it as a file.
+        # Download the quoted attachment (if any) so the agent can read it as a file.
         path = await _download_quoted_attachment(msg, attach_dir)
         if path is not None:
             image_paths.append(path)

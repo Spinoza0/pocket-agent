@@ -1,7 +1,7 @@
-"""Telegram message handlers: sandbox, attachments, regular chat, launching Claude.
+"""Telegram message handlers: sandbox, attachments, regular chat, launching the agent.
 
 The central "orchestrator" tying together project work (commands), attachments
-(attachment), the sandbox (sandbox) and Claude launch (runner/sessions).
+(attachment), the sandbox (sandbox) and agent launch (runner/sessions).
 """
 
 import asyncio
@@ -15,9 +15,10 @@ from pyrogram.types import Message
 
 from . import config, i18n
 
-logger = logging.getLogger("claude_tg_bot")
-from .runner import run_claude
-from .sessions import find_latest_session, store
+logger = logging.getLogger("pocket_agent")
+from .runner import run_agent
+from .backends import find_latest_session
+from .sessions import store
 from .access import _allowed, _author, _is_allowed_user
 from .process import _active_tasks, _bot_proc_pids, _start_bg
 from .retry import _retry_backoff_delay, _run_with_retry, download_media_with_retry
@@ -49,7 +50,7 @@ async def on_sandbox(client, message: Message):
     The remainder after the trigger is processed like a regular bot message, but
     in the sandbox context (root SANDBOX_ROOT, separate project choice):
       - a command (/list /new /switch /status /kill ...) → on_command(sandbox=True)
-      - /clear → on_chat(sandbox=True) (this is a prompt for claude)
+      - /clear → on_chat(sandbox=True) (this is a prompt for the agent)
       - plain text / attachment → on_chat / on_photo|on_video|on_audio|on_document(sandbox=True).
 
     If after stripping the trigger and the whitespace an empty string is left and
@@ -72,22 +73,22 @@ async def on_sandbox(client, message: Message):
 
     # Empty and no attachment — nothing to process, ignore silently.
     # A reply may still carry content (the quoted message's text/attachment), so
-    # it's not empty: on_chat feeds that reply context to Claude.
+    # it's not empty: on_chat feeds that reply context to the agent.
     if not rest.strip() and not has_attach and getattr(message, "reply_to_message", None) is None:
         return
 
-    # The remainder starts with '/' — it's a bot command (or /clear for claude).
+    # The remainder starts with '/' — it's a bot command (or /clear for the agent).
     # An attachment is irrelevant for a command. We work in the sandbox context (sandbox=True).
     if rest.strip().startswith("/"):
         cmd = rest.strip().split()[0].lower()
         if cmd == "/clear":
-            # /clear — not a bot command but a prompt for claude (it resets the context itself).
+            # /clear — not a bot command but a prompt for the agent (it resets the context itself).
             await on_chat(client, message, rest.strip(), sandbox=True)
         else:
             await on_command(client, message, rest.strip(), sandbox=True)
         return
 
-    # Plain text or attachment (photo/video/document): go to claude in SANDBOX_ROOT.
+    # Plain text or attachment (photo/video/document): go to the agent in SANDBOX_ROOT.
     if has_attach:
         # Pass the stripped remainder as the caption (in caption it still has '@helpbot').
         g = getattr
@@ -160,19 +161,19 @@ async def on_all_message(client, message: Message):
         await on_document(client, message)
         return
     if g(message, "sticker", None):
-        # A sticker — an image file, hand it to claude.
+        # A sticker — an image file, hand it to the agent.
         await on_sticker(client, message)
         return
     if g(message, "poll", None) or g(message, "location", None) \
             or g(message, "venue", None) or g(message, "contact", None):
-        # Poll/geo/contact: no file, but there is data → a textual description for claude.
+        # Poll/geo/contact: no file, but there is data → a textual description for the agent.
         await _handle_textual_attach(client, message)
         return
     # Unknown/undetected attachment type — tell "can't process it".
     if _has_any_attach(message):
         await _on_unknown_attach(client, message)
         return
-    # /clear — not a bot command but a prompt for claude (claude handles it itself).
+    # /clear — not a bot command but a prompt for the agent (the agent handles it itself).
     # Therefore we send it to on_chat, not on_command.
     # IMPORTANT: compare EXACTLY (cmd == "/clear"), not startswith("/clear"),
     # otherwise it clashes with /clearattach (it also starts with /clear).
@@ -188,10 +189,10 @@ async def on_all_message(client, message: Message):
 
 
 async def on_chat(client, message: Message, text: str, sandbox: bool = False):
-    """Regular message → launch claude in the active project.
+    """Regular message → launch the agent in the active project.
 
-    We launch claude as a BACKGROUND task (create_task), not wait for it here.
-    Otherwise with workers=1 the handler holds a worker while claude thinks
+    We launch the agent as a BACKGROUND task (create_task), not wait for it here.
+    Otherwise with workers=1 the handler holds a worker while the agent thinks
     (minutes), and all subsequent messages — incl. commands /help, /kill — queue
     up and are not processed. In the background commands run immediately.
 
@@ -206,7 +207,7 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
 
     # A chosen project (regular or sandbox) is always required — we never fall
     # back to the projects/sandbox root as the working directory. That keeps the
-    # result files inside a concrete project's .claude_tg_bot_attach (and lets
+    # result files inside a concrete project's .pocket_agent_attach (and lets
     # /clearattach find them) instead of landing loose in the root.
     project_root = st.get_active_root(sandbox)
     if not project_root:
@@ -216,10 +217,10 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
     set_active_cwd(project_root)
 
     # /clear — full reset: first clean the downloaded attachments, then send
-    # /clear to claude (it resets the session context itself). Otherwise files stay.
+    # /clear to the agent (it resets the session context itself). Otherwise files stay.
     if text.strip() and text.split()[0].lower() == "/clear":
         root = config.SANDBOX_ROOT if sandbox else config.PROJECTS_ROOT
-        # silent: if there's no attachments folder — go on silently to Claude.
+        # silent: if there's no attachments folder — go on silently to the agent.
         await _clear_attach(message, project_root, sandbox=sandbox, root=str(root), silent=True)
 
     # We don't pass session_id — _run_and_reply finds the latest session of the
@@ -228,16 +229,16 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
 
 
 async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None):
-    """The common point: launch claude + output the result.
+    """The common point: launch the agent + output the result.
 
-    Before processing we send "working", remember its id, and when claude has
+    Before processing we send "working", remember its id, and when the agent has
     answered — delete "working" and send the reply. This signals the bot is alive,
     not hung. image_paths — temporary attachments (images) inside the project.
     After processing they're deleted only if AUTO_DELETE_ATTACH is on (per
-    DELETE_MODE), otherwise they stay in .claude_tg_bot_attach until a manual
+    DELETE_MODE), otherwise they stay in .pocket_agent_attach until a manual
     /clearattach.
 
-    cwd — Claude's working directory. By default st.project_root (the active
+    cwd — the agent's working directory. By default st.project_root (the active
     project). For @helpbot config.SANDBOX_ROOT (the sandbox) is passed.
 
     resume_session_id — the session id to continue via --resume. If not given
@@ -250,9 +251,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     # Mask this working dir in every reply/attachment sent during the run.
     set_active_cwd(str(project))
     # If the user replied to a message — feed the quoted content (text + the
-    # quoted attachments) to Claude along with the user's own text. The reply
+    # quoted attachments) to the agent along with the user's own text. The reply
     # context is prepended to the prompt; the quoted files are downloaded into
-    # the project's .claude_tg_bot_attach and merged into image_paths. The
+    # the project's .pocket_agent_attach and merged into image_paths. The
     # anti-loop filter (top-level outgoing+reply) is in on_all_message, so we
     # don't process the bot's own replies. A human reply to a bot message is a
     # valid follow-up and includes that bot message as context.
@@ -267,7 +268,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     # Send a working indicator and remember its id (chat_id + message_id).
     # The indicator is sent with retries (like the reply): on an inter-DC error
     # ([500 INTERDC_X_CALL_ERROR]) we make a few attempts. If ALL fail — skip the
-    # indicator and continue, so the claude launch isn't blocked (otherwise the
+    # indicator and continue, so the agent launch isn't blocked (otherwise the
     # bot "goes silent" in chats outside the main DC).
     busy = None
     async def _send_busy():
@@ -329,7 +330,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                     )
                 if is_alt:
                     was_on_alt = True
-                result = await run_claude(
+                result = await run_agent(
                     prompt,
                     cwd=project,
                     resume_session_id=resume_session_id,
@@ -361,12 +362,12 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # so the user sees the reason.
             if _is_run_error(result):
                 _report_run_error(result.text or i18n.t("handlers.run_error", code=result.exit_code))
-            # Pull out the attachment markers ("[FILE: path]") Claude prints for
+            # Pull out the attachment markers ("[FILE: path]") the agent prints for
             # files to send back. Those are resolved against the working dir and
             # sent as attachments after the text; the marker lines are hidden.
             attach_paths, text = extract_file_markers(result.text)
             if not text:
-                # On /clear Claude resets the context and answers with emptiness —
+                # On /clear the agent resets the context and answers with emptiness —
                 # show a meaningful message instead of "empty reply".
                 parts = prompt.split()
                 if parts and parts[0].lower() == "/clear":
@@ -403,7 +404,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                 except Exception:
                     pass
             try:
-                attach_dir = project / ".claude_tg_bot_attach"
+                attach_dir = project / ".pocket_agent_attach"
                 if attach_dir.exists() and not any(attach_dir.iterdir()):
                     attach_dir.rmdir()
             except Exception:
@@ -413,7 +414,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
 def _resolve_attachment_path(project: Path, raw: str):
     """Resolve a marker path against the working dir, never escaping it.
 
-    The marker may be relative ("img.png", ".claude_tg_bot_attach/img.png") —
+    The marker may be relative ("img.png", ".pocket_agent_attach/img.png") —
     resolved against `project`. Absolute paths or ones that climb out of the
     working dir (via "..") are rejected (return None) so we can't be tricked
     into sending an arbitrary file of the system.
@@ -432,7 +433,7 @@ def _resolve_attachment_path(project: Path, raw: str):
 
 
 async def _send_result_attachments(client, message: Message, paths, project: Path):
-    """Send files marked by Claude as attachments, one-by-one, after the text.
+    """Send files marked by the agent as attachments, one-by-one, after the text.
 
     For each raw path from the marker we resolve it safely, check existence and
     send it with the right method. On a problem (missing/outside the dir/too big)
@@ -474,28 +475,28 @@ async def _handle_attachment(
     prompt_override: Optional[str] = None,
     sniff_ext: bool = False,
 ):
-    """Common attachment handling logic: photo/video/audio/file → claude.
+    """Common attachment handling logic: photo/video/audio/file → the agent.
 
     We place the file inside the active project (not /tmp) so the @path in the
-    prompt is guaranteed to be read by claude as an attachment (the attachment
+    prompt is guaranteed to be read by the agent as an attachment (the attachment
     must be in the process's cwd). After processing it's deleted only if
     AUTO_DELETE_ATTACH is on, otherwise the file stays (cleanup via /clearattach).
 
-    The caption becomes the prompt. If there's no caption — we go to claude with
+    The caption becomes the prompt. If there's no caption — we go to the agent with
     an EMPTY prompt: it sees the @attachment itself and keeps it in the session
     context. If the caption is a command (/...) — we handle it as on_command;
     the attachment is irrelevant.
 
-    Some checks are left to claude itself: it decides how to process the file
+    Some checks are left to the agent itself: it decides how to process the file
     (extracts frames from a video or transcribes audio itself). We do NOT check
     the availability of external utilities in advance and don't refuse — we just
-    hand the file over and claude sorts it out.
+    hand the file over and the agent sorts it out.
 
     attachment — the attachment object (photo/video/audio/voice/document).
     kind — the human name ("photo", "video", "audio", "file").
     ext — the file extension (.jpg, .mp4, .mp3, .pdf, ...).
     sniff_ext — for photos: after download, detect the real extension by content
-    (PNG/JPEG/WebP/GIF) and rename the file so claude sees the right type (the
+    (PNG/JPEG/WebP/GIF) and rename the file so the agent sees the right type (the
     Pyrogram photo object carries no mime_type/file_name).
 
     sandbox=True — the @helpbot context: we work in SANDBOX_ROOT (or the sandbox
@@ -515,7 +516,7 @@ async def _handle_attachment(
     project = Path(project_root)
 
     # A subfolder inside the project for temporary attachments (deleted with the file)
-    attach_dir = project / ".claude_tg_bot_attach"
+    attach_dir = project / ".pocket_agent_attach"
     attach_dir.mkdir(parents=True, exist_ok=True)
 
     caption = prompt_override if prompt_override is not None else (message.caption or "").strip()
@@ -523,7 +524,7 @@ async def _handle_attachment(
     # For photos (sniff_ext) we download with a neutral extension, then refine the
     # real one by content and rename — so the @path and the type are correct.
     download_ext = ".img" if sniff_ext else ext
-    fname = f"claude_tg_bot_{kind}_{time.time_ns()}{download_ext}"
+    fname = f"pocket_agent_{kind}_{time.time_ns()}{download_ext}"
     attach_path = attach_dir / fname
 
     dl_err = await download_media_with_retry(client, message, attach_path)
@@ -548,7 +549,7 @@ async def _handle_attachment(
         return
 
     # An attachment with or without a caption: the caption becomes the prompt. If
-    # there's no caption — go to claude with an EMPTY prompt: it sees the @file
+    # there's no caption — go to the agent with an EMPTY prompt: it sees the @file
     # itself and keeps it in the session context (no placeholder). We process in
     # the background so subsequent messages aren't blocked.
     # A single algorithm: _run_and_reply resolves the directory's latest session itself.
@@ -558,7 +559,7 @@ async def _handle_attachment(
 async def on_photo(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
     """Detection by the downloaded file's content (PNG/JPEG/WebP/GIF), since the
     Pyrogram photo object carries no file_name/mime_type. Fallback — .jpg, so
-    claude always sees an image."""
+    the agent always sees an image."""
     att = message.photo
     if att is None:
         return
@@ -566,7 +567,7 @@ async def on_photo(client, message: Message, sandbox: bool = False, prompt_overr
 
 
 async def on_audio(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
-    """Handle audio/voice → claude (it transcribes/parses it itself)."""
+    """Handle audio/voice → the agent (it transcribes/parses it itself)."""
     att = message.audio or message.voice
     if att is None:
         return
@@ -574,7 +575,7 @@ async def on_audio(client, message: Message, sandbox: bool = False, prompt_overr
 
 
 async def on_video(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
-    """Handle video → claude (it extracts frames and parses it itself)."""
+    """Handle video → the agent (it extracts frames and parses it itself)."""
     att = message.video
     if att is None:
         return
@@ -584,7 +585,7 @@ async def on_video(client, message: Message, sandbox: bool = False, prompt_overr
 async def on_video_note(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
     """Handle a video-note (circle) as video.
 
-    A "circle" is a round video message. We hand it to claude as a video: it
+    A "circle" is a round video message. We hand it to the agent as a video: it
     extracts frames and parses the content itself. The extension — by mime
     (usually .mp4).
     """
@@ -598,7 +599,7 @@ async def on_video_note(client, message: Message, sandbox: bool = False, prompt_
 
 
 async def on_document(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
-    """Handle an arbitrary file (document/GIF animation) → claude."""
+    """Handle an arbitrary file (document/GIF animation) → the agent."""
     att = message.document or message.animation
     if att is None:
         return
@@ -606,10 +607,10 @@ async def on_document(client, message: Message, sandbox: bool = False, prompt_ov
 
 
 async def on_sticker(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):
-    """Handle a sticker → claude as an image attachment.
+    """Handle a sticker → the agent as an image attachment.
 
-    A sticker is a file (.webp/.tgs/.webm); we download and hand it to claude — it
-    sees the image itself. If there's no caption — go to claude with an empty prompt.
+    A sticker is a file (.webp/.tgs/.webm); we download and hand it to the agent — it
+    sees the image itself. If there's no caption — go to the agent with an empty prompt.
     """
     att = message.sticker
     if att is None:
@@ -621,9 +622,9 @@ async def on_sticker(client, message: Message, sandbox: bool = False, prompt_ove
 
 
 async def _handle_textual_attach(client, message, sandbox: bool = False):
-    """Send a textual description of an attachment (poll/geo/contact) to claude.
+    """Send a textual description of an attachment (poll/geo/contact) to the agent.
 
-    on_chat launches claude as a background task itself (_start_bg inside), so
+    on_chat launches the agent as a background task itself (_start_bg inside), so
     here we only build the prompt and hand it to on_chat.
     """
     prompt = _textual_attach_prompt(message)

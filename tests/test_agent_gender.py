@@ -7,8 +7,8 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import config, i18n  # noqa: E402
-from claude_tg_bot.runner import _gender_prompt  # noqa: E402
+from pocket_agent import config, i18n  # noqa: E402
+from pocket_agent.backends import _gender_prompt  # noqa: E402
 
 
 class TestAgentGender(unittest.TestCase):
@@ -22,10 +22,10 @@ class TestAgentGender(unittest.TestCase):
         self.assertIn(config.AGENT_GENDER, {"male", "female"})
 
     def test_state_file_in_data_dir(self):
-        self.assertEqual(config.STATE_FILE, Path.home() / ".claude-tg-bot" / "state.json")
+        self.assertEqual(config.STATE_FILE, Path.home() / ".pocket-agent" / "state.json")
 
     def test_data_dir_is_home(self):
-        self.assertEqual(config.DATA_DIR, Path.home() / ".claude-tg-bot")
+        self.assertEqual(config.DATA_DIR, Path.home() / ".pocket-agent")
 
 
 if __name__ == "__main__":

@@ -1,11 +1,11 @@
 """Bot configuration.
 
-All data for connecting to Telegram and launching Claude comes from environment
-variables (the config.env file). This keeps secrets out of the code. The file is
-looked up in two places (by priority):
+All data for connecting to Telegram and launching the agent comes from
+environment variables (the config.env file). This keeps secrets out of the code.
+The file is looked up in two places (by priority):
 
-  1. ~/.claude-tg-bot/config.env        — the folder that holds the sandbox;
-  2. <claude-tg-bot folder>/config.env  — next to the launch script.
+  1. ~/.pocket-agent/config.env        — the folder that holds the sandbox;
+  2. <pocket-agent folder>/config.env  — next to the launch script.
 
 If the file is found in neither, the bot exits (see validate(): it raises a
 RuntimeError stating where config.env should be).
@@ -19,27 +19,27 @@ from typing import Iterable, Optional
 from . import i18n
 from .version import BOT_VERSION
 
-# The parent of the claude_tg_bot package — where config.env is looked up and the
+# The parent of the pocket_agent package — where config.env is looked up and the
 # launch script lives.
 _PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 # The home folder the bot keeps its data in, regardless of where it's launched.
 # The Telegram session (.session) and user state (state.json) live here, so a
 # brew upgrade or running from another cwd never resets them.
-DATA_DIR = Path.home() / ".claude-tg-bot"
+DATA_DIR = Path.home() / ".pocket-agent"
 
 
 def _find_config_env(candidates: Optional[Iterable[Path]] = None) -> Optional[Path]:
     """Find config.env by priority.
 
-    First ~/.claude-tg-bot/config.env (the folder holding the sandbox), then
-    <claude-tg-bot folder>/config.env. If neither — return None (the bot then
+    First ~/.pocket-agent/config.env (the folder holding the sandbox), then
+    <pocket-agent folder>/config.env. If neither — return None (the bot then
     exits; see validate()).
     """
     if candidates is None:
         candidates = [
-            Path.home() / ".claude-tg-bot" / "config.env",  # sandbox folder
-            _PROJECT_ROOT / "config.env",                    # claude-tg-bot folder
+            Path.home() / ".pocket-agent" / "config.env",  # sandbox folder
+            _PROJECT_ROOT / "config.env",                    # pocket-agent folder
         ]
     for p in candidates:
         if p.is_file():
@@ -49,7 +49,7 @@ def _find_config_env(candidates: Optional[Iterable[Path]] = None) -> Optional[Pa
 
 # All the places the bot looks for config.env (for the error message in validate).
 CONFIG_ENV_CANDIDATES = [
-    Path.home() / ".claude-tg-bot" / "config.env",
+    Path.home() / ".pocket-agent" / "config.env",
     _PROJECT_ROOT / "config.env",
 ]
 
@@ -82,7 +82,7 @@ API_HASH: str = os.getenv("API_HASH", "")
 PHONE: str = os.getenv("PHONE", "")
 
 # MTProto client session file name (the .session is stored in DATA_DIR)
-SESSION_NAME: str = os.getenv("SESSION_NAME", "claude-tg-bot")
+SESSION_NAME: str = os.getenv("SESSION_NAME", "pocket-agent")
 
 # Telegram proxy, passed straight to the MTProto client as a string. The client
 # picks the proxy type from the scheme: tg://proxy?... (MTProxy) and
@@ -129,17 +129,33 @@ ALLOWED_CHAT_IDS = _parse_ids(os.getenv("ALLOWED_CHAT_IDS", ""))
 
 
 # ---------------------------------------------------------------------------
-# Claude
+# Agent
 # ---------------------------------------------------------------------------
 
-# Command to launch Claude. By default the plain "claude".
-# Another wrapper (own or third-party) can be set; the value is the executable
-# name or a full path, substituted into argv as-is.
-CLAUDE_COMMAND: str = os.getenv("CLAUDE_COMMAND", "claude")
+# Which agent CLI drives the bot: "claude" or "opencode". One backend per
+# installation. Both continue sessions started in the terminal (each CLI keeps
+# its sessions where its own TUI keeps them), and a session started here is
+# visible in the terminal. Empty/unknown -> "claude".
+_BACKEND_RAW = (os.getenv("AGENT_BACKEND") or "").strip().lower()
+AGENT_BACKEND: str = _BACKEND_RAW if _BACKEND_RAW in {"claude", "opencode"} else "claude"
 
-# Permission mode (--permission-mode) for the non-interactive launch (-p).
-# The bot runs Claude without a terminal, so nobody can answer a permission
-# prompt — Claude prints "What do you allow?" and hangs until the timeout.
+
+def default_agent_command(backend: str) -> str:
+    """The launch command default for a backend (overridable via AGENT_COMMAND)."""
+    return "opencode" if backend == "opencode" else "claude"
+
+
+# Command to launch the agent. Default depends on AGENT_BACKEND (claude or
+# opencode). Another wrapper (own or third-party) can be set; the value is the
+# executable name or a full path, substituted into argv as-is.
+AGENT_COMMAND: str = (
+    os.getenv("AGENT_COMMAND", "").strip() or default_agent_command(AGENT_BACKEND)
+)
+
+# Permission mode (--permission-mode) for the non-interactive launch (claude
+# backend ONLY — the opencode backend always runs with --auto and ignores this).
+# The bot runs the agent without a terminal, so nobody can answer a permission
+# prompt — claude prints "What do you allow?" and hangs until the timeout.
 # That's why we enable the auto mode. Valid values:
 #   bypassPermissions — full auto (does everything without confirmations);
 #   acceptEdits       — auto for file edits, dangerous tools may ask;
@@ -147,9 +163,9 @@ CLAUDE_COMMAND: str = os.getenv("CLAUDE_COMMAND", "claude")
 #   default           — standard (may ask and hang).
 # IMPORTANT: bypassPermissions is a trusted agent; it can do destructive actions
 # without confirmation. Switch to acceptEdits if you need caution.
-CLAUDE_PERMISSION_MODE: str = os.getenv("CLAUDE_PERMISSION_MODE", "bypassPermissions").strip()
+AGENT_PERMISSION_MODE: str = os.getenv("AGENT_PERMISSION_MODE", "bypassPermissions").strip()
 
-# Extra command-line arguments added to CLAUDE_COMMAND.
+# Extra command-line arguments added to AGENT_COMMAND.
 # Given as one string and split into separate arguments (via shlex).
 # Lets you pass any wrapper-specific parameters. Example for the Cline wrapper:
 # --provider openai-compatible (the provider id the model comes from). For the
@@ -164,17 +180,18 @@ COMMAND_ARGS: str = os.getenv("COMMAND_ARGS", "").strip()
 # the base arguments without a model switch.
 COMMAND_ARGS_ALTERNATIVE: str = os.getenv("COMMAND_ARGS_ALTERNATIVE", "").strip()
 
-# System prompt for Claude (--append-system-prompt). Passed to the model as a
-# system instruction. If empty — the flag is not added at all and Claude works
-# with its standard system prompt.
-CLAUDE_SYSTEM_PROMPT: str = os.getenv("CLAUDE_SYSTEM_PROMPT", "").strip()
+# System prompt for the agent. The claude backend passes it via
+# --append-system-prompt; the opencode backend has no such flag and prepends it
+# to the user prompt instead (see backends._system_prompt). If empty — only the
+# attachment rule and the gender hint travel.
+AGENT_SYSTEM_PROMPT: str = os.getenv("AGENT_SYSTEM_PROMPT", "").strip()
 
-# ATTACHMENT_SYSTEM_PROMPT — how to mark files Claude creates as attachments to
-# send back (save the result into .claude_tg_bot_attach and print a "[FILE: path]"
-# marker line). Added to the Claude call right after CLAUDE_SYSTEM_PROMPT as a
-# second --append-system-prompt (both reach the model). An empty/absent value
-# falls back to the built-in instruction below (attachments stay on); set the
-# text to override it.
+# ATTACHMENT_SYSTEM_PROMPT — how to mark files the agent creates as attachments
+# to send back (save the result into .pocket_agent_attach and print a
+# "[FILE: path]" marker line). Merged with AGENT_SYSTEM_PROMPT into the single
+# system prompt of every call (see backends._system_prompt). An empty/absent
+# value falls back to the built-in instruction below (attachments stay on); set
+# the text to override it.
 ATTACHMENT_SYSTEM_PROMPT: str = (
     os.getenv("ATTACHMENT_SYSTEM_PROMPT", "").strip()
     or "Attachments rule. When you finish and a result file should be delivered "
@@ -183,17 +200,17 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "code), you MUST send it — never merely describe it, link it, or give its "
        "path in the text. To do so:\n"
        "1. Work in the current working directory (the selected project) and save "
-       "that file into its '.claude_tg_bot_attach' subfolder. That folder already "
+       "that file into its '.pocket_agent_attach' subfolder. That folder already "
        "exists; if it does not, create it. Never save the file loose in the "
        "working directory, in /tmp, in the home directory, or anywhere else.\n"
        "2. In your FINAL answer, print the path to it as a marker line, one per "
        "file, exactly on its own line:\n"
-       "[FILE: <relative-path-inside-.claude_tg_bot_attach>]\n"
+       "[FILE: <relative-path-inside-.pocket_agent_attach>]\n"
        "Use the path relative to the current working directory (e.g. "
-       "'.claude_tg_bot_attach/frame.png'). Do NOT use an absolute or ~ path. "
+       "'.pocket_agent_attach/frame.png'). Do NOT use an absolute or ~ path. "
        "Print one such line for each file you want to send — the marker is what "
        "actually delivers the file, and the text can mention it only as a summary. "
-       "Only files saved in '.claude_tg_bot_attach' are sent; anything you save "
+       "Only files saved in '.pocket_agent_attach' are sent; anything you save "
        "elsewhere is not. If you created no file to send, print nothing."
 )
 
@@ -206,15 +223,15 @@ PROJECTS_ROOT: Path = Path(
 # Default directory for a new chat if the user hasn't switched a project
 DEFAULT_PROJECT: str = os.getenv("DEFAULT_PROJECT", "")
 
-# Maximum prompt length (chars) sent to Claude
+# Maximum prompt length (chars) sent to the agent
 MAX_PROMPT_LENGTH: int = int(os.getenv("MAX_PROMPT_LENGTH", "8000"))
 
-# Timeout of a single Claude call (sec). 0 = no limit.
-CLAUDE_TIMEOUT_SECONDS: int = int(os.getenv("CLAUDE_TIMEOUT_SECONDS", "600"))
+# Timeout of a single agent call (sec). 0 = no limit.
+AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
 
 
 # ---------------------------------------------------------------------------
-# Unified retry scheme for transient failures (connection, sending, Claude)
+# Unified retry scheme for transient failures (connection, sending, agent call)
 # ---------------------------------------------------------------------------
 # One retry mechanism everywhere: after the N-th failure the pause grows as
 # min(base * multiplier^(N-1), max). On success the counter resets to base.
@@ -238,7 +255,7 @@ MESSAGE_RETRY_DELAY: float = float(os.getenv("MESSAGE_RETRY_DELAY", "2.0"))
 # ---------------------------------------------------------------------------
 # Downloaded attachment management (photo/video/audio/file)
 # ---------------------------------------------------------------------------
-# AUTO_DELETE_ATTACH — auto-delete an attachment after sending it to claude.
+# AUTO_DELETE_ATTACH — auto-delete an attachment after sending it to the agent.
 #   true  — delete (per DELETE_MODE) after processing.
 #   false — do NOT delete automatically; clean only manually via /clearattach.
 #   Default false (safer — nothing is lost without an explicit command).
@@ -253,11 +270,11 @@ DELETE_MODE: str = (os.getenv("DELETE_MODE", "trash").strip().lower() or "trash"
 #   true  — keep the system awake (otherwise the network drops on sleep and the
 #           bot stops receiving/answering messages).
 #   false — change nothing. Default off (the user decides).
-#   In claude-tg-bot it's read as a config.env environment variable.
+#   In pocket-agent it's read as a config.env environment variable.
 KEEP_AWAKE: bool = _env_bool("KEEP_AWAKE", False)
 
 # KEEP_AWAKE_COMMAND — the command run to keep the system awake (command + args,
-# space-separated). Used by claude-tg-bot when KEEP_AWAKE is true; default
+# space-separated). Used by pocket-agent when KEEP_AWAKE is true; default
 # "caffeinate -i -m" (prevent idle sleep on battery too; -s is AC-only so it's
 # not part of the default). Only the flag value is documented here — the actual
 # command is read from config.env by the launch script.
@@ -267,12 +284,12 @@ KEEP_AWAKE_COMMAND: str = os.getenv("KEEP_AWAKE_COMMAND", "caffeinate -i -m").st
 # ---------------------------------------------------------------------------
 # Sandbox (@helpbot)
 # ---------------------------------------------------------------------------
-# SANDBOX_ROOT — the absolute path to the directory Claude runs in for @helpbot
-# messages (a sandbox launch "in any chat" by mention). If NOT set — a sandbox
-# is created and used in the home directory:
-#   ~/.claude-tg-bot/sandbox
+# SANDBOX_ROOT — the absolute path to the directory the agent runs in for
+# @helpbot messages (a sandbox launch "in any chat" by mention). If NOT set — a
+# sandbox is created and used in the home directory:
+#   ~/.pocket-agent/sandbox
 SANDBOX_ROOT: Path = Path(
-    os.getenv("SANDBOX_ROOT", str(Path.home() / ".claude-tg-bot" / "sandbox"))
+    os.getenv("SANDBOX_ROOT", str(Path.home() / ".pocket-agent" / "sandbox"))
 ).resolve()
 
 # SANDBOX_COMMAND — the trigger string to launch the sandbox "in any chat".

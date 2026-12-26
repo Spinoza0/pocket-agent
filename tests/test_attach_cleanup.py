@@ -20,8 +20,8 @@ sys.path.insert(0, str(PROJECT_ROOT))
 # don't depend on the developer's real config.env (which may set BOT_LANG=ru).
 os.environ["BOT_LANG"] = "en"
 
-from claude_tg_bot import config  # noqa: E402
-from claude_tg_bot import commands, handlers, attach  # noqa: E402
+from pocket_agent import config  # noqa: E402
+from pocket_agent import commands, handlers, attach  # noqa: E402
 
 
 class TestEnvBool(unittest.TestCase):
@@ -72,7 +72,7 @@ class TestClearAttach(unittest.TestCase):
     def test_delete_to_trash(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            attach_dir = root / ".claude_tg_bot_attach"
+            attach_dir = root / ".pocket_agent_attach"
             attach_dir.mkdir()
             (attach_dir / "a.jpg").write_bytes(b"x" * 1024)
             (attach_dir / "b.mp4").write_bytes(b"y" * 2048)
@@ -108,7 +108,7 @@ class TestClearAttach(unittest.TestCase):
     def test_silent_empty_dir_deleted(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            attach_dir = root / ".claude_tg_bot_attach"
+            attach_dir = root / ".pocket_agent_attach"
             attach_dir.mkdir()
             deleted = []
             commands._delete_path = lambda p, mode="": deleted.append((p, mode))
@@ -128,7 +128,7 @@ class TestAttachSize(unittest.TestCase):
     def test_reports_count_and_size(self):
         with tempfile.TemporaryDirectory() as d:
             root = Path(d)
-            attach_dir = root / ".claude_tg_bot_attach"
+            attach_dir = root / ".pocket_agent_attach"
             attach_dir.mkdir()
             (attach_dir / "a.jpg").write_bytes(b"x" * 1024)
             (attach_dir / "b.mp4").write_bytes(b"y" * 2048)

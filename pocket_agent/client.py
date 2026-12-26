@@ -51,8 +51,8 @@ from .status import (
     ui_redirect_stdout,
 )
 
-# Bot events (start/stop, commands, Claude launch, errors) — to the log file.
-logger = logging.getLogger("claude_tg_bot")
+# Bot events (start/stop, commands, agent launch, errors) — to the log file.
+logger = logging.getLogger("pocket_agent")
 
 
 def _immediate_sigint_exit():
@@ -121,7 +121,7 @@ def _build_client(use_proxy: bool = True) -> Client:
     """
     client = Client(
         name=config.SESSION_NAME,
-        # Keep the .session in ~/.claude-tg-bot (not cwd), so it survives a
+        # Keep the .session in ~/.pocket-agent (not cwd), so it survives a
         # brew upgrade / a different launch directory.
         workdir=str(config.DATA_DIR),
         api_id=config.API_ID,
@@ -133,7 +133,7 @@ def _build_client(use_proxy: bool = True) -> Client:
         # directly instead of rejecting the empty string as a malformed proxy.
         proxy=(config.PROXY or None) if use_proxy else None,
         # workers=1 — messages are processed SEQUENTIALLY. Otherwise Pyrogram
-        # spawns several Claude processes in parallel; on a network failure that
+        # spawns several agent processes in parallel; on a network failure that
         # multiplies hung processes and yields a mess of answers instead of a clear
         # timeout.
         workers=1,
@@ -293,7 +293,7 @@ async def _start_with_retry(app, *, needs_auth: bool = False):
 
 async def _shutdown(app):
     """Cancel background tasks and stop Pyrogram so the bot exits cleanly."""
-    # 1. Cancel all background tasks (claude calls) without waiting for them
+    # 1. Cancel all background tasks (agent calls) without waiting for them
     #    forever — they kill their processes and clean up files in finally.
     tasks = list(_active_tasks)
     for t in tasks:
@@ -370,7 +370,7 @@ async def main():
     #    messages whose id is in the bot-sent register (its own replies/attachments),
     #    while still processing the owner's genuine replies.
     # workers=1 — we process messages SEQUENTIALLY. Otherwise Pyrogram runs
-    # several Claude processes in parallel; on a network failure that multiplies
+    # several agent processes in parallel; on a network failure that multiplies
     # hung processes and yields a mess of answers instead of a clear timeout.
     app.on_message(filters.all & ~filters.service)(on_all_message)
 
@@ -384,7 +384,7 @@ async def main():
     ui_log(i18n.t("client.sandbox_dir", cmd=config.SANDBOX_COMMAND, path=config.SANDBOX_ROOT))
     mt_state = i18n.t("client.proxy_set") if config.PROXY else i18n.t("client.proxy_unset")
     ui_log(i18n.t("client.proxy", state=mt_state))
-    ui_log(i18n.t("client.claude_cmd", cmd=f"{config.CLAUDE_COMMAND} {config.COMMAND_ARGS}".strip()))
+    ui_log(i18n.t("client.agent_cmd", cmd=f"{config.AGENT_COMMAND} {config.COMMAND_ARGS}".strip()))
 
     # Re-authorize a dead session in the live console (a dead key is not fixable
     # by retrying). This briefly leaves the live console to ask for the login
@@ -482,7 +482,7 @@ async def main():
             sys.stdout.write("\n" * (_STATUS_PREV_LINES + 1))
             sys.stdout.flush()
         # Clean shutdown: cancel the background tasks (they may be stuck on
-        # claude) and silence Pyrogram. Otherwise asyncio.run can't finish the
+        # the agent) and silence Pyrogram. Otherwise asyncio.run can't finish the
         # event loop while those tasks are alive, and Ctrl+C "doesn't work".
         logger.info("Bot stopped")
         await _shutdown(app)

@@ -9,8 +9,8 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from claude_tg_bot import client  # noqa: E402
-from claude_tg_bot import config  # noqa: E402
+from pocket_agent import client  # noqa: E402
+from pocket_agent import config  # noqa: E402
 
 
 class _HangApp:
@@ -138,7 +138,7 @@ class TestEnsureAuthorized(unittest.TestCase):
     def test_dead_session_is_reauthorized(self):
         app = _AuthApp2(dead_session=True)
         with mock.patch.object(client.config, "DATA_DIR", Path("/nonexistent")), \
-             mock.patch.object(client.config, "SESSION_NAME", "claude-tg-bot"):
+             mock.patch.object(client.config, "SESSION_NAME", "pocket-agent"):
             needs_auth = asyncio.run(client._ensure_authorized(app))
         # The stale session was cleared and `_ensure_authorized` reports that
         # authorization is needed (a login prompt follows in _start_with_retry).

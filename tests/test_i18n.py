@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from claude_tg_bot import i18n
+from pocket_agent import i18n
 
 
 def _hard_reset(value=None):
@@ -21,7 +21,7 @@ def _hard_reset(value=None):
         os.environ.pop("BOT_LANG", None)
     else:
         os.environ["BOT_LANG"] = value
-    import claude_tg_bot.i18n as m
+    import pocket_agent.i18n as m
     m._loaded = False
     m._LANG = ""
     m._TRANSLATIONS = {}
