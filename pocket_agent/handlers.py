@@ -382,7 +382,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # files to send back. Those are resolved against the working dir and
             # sent as attachments after the text; the marker lines are hidden.
             attach_paths, text = extract_file_markers(result.text)
-            if not text:
+            if not text and not attach_paths:
                 # On /clear the agent resets the context and answers with emptiness —
                 # show a meaningful message instead of "empty reply".
                 parts = prompt.split()
@@ -394,7 +394,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # several messages (by paragraph boundaries) so nothing is truncated.
             # The reply first, then remove "working": if deleting the indicator
             # hangs (MTProto-proxy failure) the reply still reaches.
-            await _send_split(message, text, cwd=str(project))
+            if text:
+                # A markers-only answer has nothing to say — the files speak for
+                # themselves, so no text message (not even a bare "🤖 ") goes out.
+                await _send_split(message, text, cwd=str(project))
             await _send_result_attachments(client, message, attach_paths, project)
             await _cleanup_busy()
         except FileNotFoundError as e:
