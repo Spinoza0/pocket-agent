@@ -17,6 +17,10 @@ logger = logging.getLogger("pocket_agent")
 # boundaries so we don't cut a thought mid-sentence.
 _MSG_LIMIT = 4000
 
+# Visual marker on every bot send — a prefix on text replies, a caption on
+# attachment files — so the owner never mistakes a bot answer for a human's.
+_BOT_EMOJI = "🤖"
+
 # Ids of messages the bot has sent (as replies or attachments), with the send
 # time, used by the anti-loop filter (on_all_message): an incoming outgoing
 # message whose id is here is the bot's own answer — not a request from the owner
@@ -144,7 +148,7 @@ async def _reply(message: Message, text: str, cwd: str = "", show_name: bool = F
         cwd = _active_cwd.get()
     if cwd:
         text = _mask_cwd(text, cwd, show_name)
-    sent = await message.reply_text(f"🤖 {text}")
+    sent = await message.reply_text(f"{_BOT_EMOJI} {text}")
     register_sent(sent)
     return sent
 
@@ -257,17 +261,21 @@ async def _send_attachment(client, message: Message, path):
 
 
 async def _send_attachment_once(client, message: Message, path, kind: str):
-    """The actual Pyrogram send for one attachment. Raises on error (retried)."""
+    """The actual Pyrogram send for one attachment. Raises on error (retried).
+
+    Every send carries the _BOT_EMOJI caption — the same marker text replies
+    get, so a file sent by the bot is never mistaken for a human's.
+    """
     chat_id = message.chat.id
     if kind == "photo":
-        sent = await client.send_photo(chat_id, str(path))
+        sent = await client.send_photo(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "video":
-        sent = await client.send_video(chat_id, str(path))
+        sent = await client.send_video(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "voice":
-        sent = await client.send_voice(chat_id, str(path))
+        sent = await client.send_voice(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "audio":
-        sent = await client.send_audio(chat_id, str(path))
+        sent = await client.send_audio(chat_id, str(path), caption=_BOT_EMOJI)
     else:
-        sent = await client.send_document(chat_id, str(path))
+        sent = await client.send_document(chat_id, str(path), caption=_BOT_EMOJI)
     register_sent(sent)
     return sent
