@@ -43,7 +43,7 @@ files that may be committed. They must contain **only fake data**
 `git add -A` stages the whole working directory and can accidentally add
 `config.env`, `.session`, logs. Instead add **specific files**:
 ```bash
-git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent pocket-agent-setup config.env.example secrets.env.example requirements.txt
+git add pocket_agent/ tests/ lib/ README.md README.ru.md AGENTS.md LICENSE pocket-agent pocket-agent-setup pocket-agent-service config.env.example secrets.env.example requirements.txt .gitignore
 ```
 
 ### 2. Before every commit — check what is staged
@@ -103,12 +103,12 @@ not copy the PROXY/secret value into chat, messages, or documentation.
 - Source code: the whole `pocket_agent/` package (modules: `config`, `client`,
   `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
   `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
-  `version`, `__main__`)
+  `i18n`, `migrations`, `reply_context`, `version`, `__main__`)
 - Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (background service control: start/stop/restart/status/logs) — all use the
   shared bash module `lib/env.sh` (Python choice + venv + dependencies + locale).
 - Launch: `pocket-agent`; setup: `pocket-agent-setup`; service: `pocket-agent-service`
 - Config example: `config.env.example`, `secrets.env.example` (fakes only!)
-- Docs: `README.md`, `AGENTS.md`
+- Docs: `README.md`, `README.ru.md`, `AGENTS.md`
 - `requirements.txt`, `.gitignore`
 
 ## What is forbidden to commit (in `.gitignore`, but verify manually)
@@ -287,7 +287,7 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 
 - The package is **kurigram**, installed from the `main` branch:
   `kurigram @ git+https://github.com/kurigram-org/kurigram.git@main`
-- Requires **Python >=3.10** (the venv is currently on **3.13**). Won't install on 3.9.
+- Requires **Python >=3.10** (the venv is currently on **3.14**). Won't install on 3.9.
 - Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
 - **Do NOT install the wheel `kurigram>=2.2.25`**: the release has **no** native
   MTProto-proxy support (only `tg://socks`). Native `tg://proxy?...secret=ee`
