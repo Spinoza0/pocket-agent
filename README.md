@@ -61,7 +61,7 @@ pocket-agent-setup   # setup: prompt for parameters, create or update config.env
 pocket-agent         # launch the bot (creates venv and installs dependencies itself)
 ```
 
-`pocket-agent-setup` — interactive setup: it asks parameters by groups (mandatory and optional) and creates `~/.pocket-agent/config.env`. The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) are written to `~/.pocket-agent/secrets.env` next to it, with mode 600. If the files already exist they are edited instead (a `.bak` copy is made and the current values shown; Enter — keep, a new value — replace). The setup asks for `AGENT_BACKEND` (claude or opencode) and defaults the launch command to it.
+`pocket-agent-setup` — interactive setup: it asks parameters by groups (mandatory and optional) and creates `~/.pocket-agent/config.env`. The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) are written to `~/.pocket-agent/secrets.env` next to it, with mode 600; they are typed without echo (like a password) and their current values are shown masked. If the files already exist they are edited instead (a `.bak` copy is made and the current values shown; Enter — keep, a new value — replace). The setup asks for `AGENT_BACKEND` (claude or opencode) and defaults the launch command to it.
 
 `pocket-agent` — launch: it creates the virtual environment (`venv`), installs the dependencies from `requirements.txt` and runs the bot. Both scripts pick a suitable Python (≥3.10) and prepare the environment automatically via the shared module `lib/env.sh` — nothing needs to be run manually.
 
@@ -108,7 +108,7 @@ Optional:
 `BOT_LANG`, `AGENT_GENDER`, `SANDBOX_COMMAND` and `AUTH_CODE_MODE` are **live** — they can be changed on the fly from an allowed chat (plain message, without the sandbox codeword) via `/config KEY=VALUE ...` (full setting names, case-insensitive). With no arguments `/config` shows them and their current values.
 
 - `AUTO_DELETE_ATTACH` — whether to auto-delete an attachment after sending it to the agent. `true` — delete, `false` (default) — don't delete, clean only manually: via `/clearattach`, or automatically on `/clear` (see below).
-- `DELETE_MODE` — where to delete: `trash` (macOS Trash, default) or `permanent` (forever). Works both for `/clearattach` (incl. when auto-called from `/clear`) and for auto-deletion.
+- `DELETE_MODE` — where to delete: `trash` (system trash — macOS Trash / Linux XDG trash, default) or `permanent` (forever). Works both for `/clearattach` (incl. when auto-called from `/clear`) and for auto-deletion.
 - `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600.
 - `RETRY_LIMIT` — how many retries (including the first attempt) are made on a Telegram connection failure, message send, or agent call before giving up. Default `5`.
 - `RETRY_BASE_DELAY` / `RETRY_MAX_DELAY` / `RETRY_MULTIPLIER` — the shared pause scheme between retries: start pause (sec), cap (sec, default 300 = 5 min) and growth multiplier. Pause after the n-th failure — `base * multiplier^(n-1)` up to the cap.
