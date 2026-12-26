@@ -160,3 +160,28 @@ class TestAttachmentPrompt(unittest.TestCase):
     def test_relative_path_required(self):
         self.assertIn(".pocket_agent_attach", self.PROMPT)
         self.assertIn("[FILE:", self.PROMPT)
+
+class TestPathEnvDefaults(unittest.TestCase):
+    """_path_env: an empty KEY= value (as written by the setup) falls back to
+    the default — not to Path("").resolve() (the current working directory)."""
+
+    def test_empty_falls_back_to_default(self):
+        with mock.patch.dict(os.environ, {"PA_TEST_PATH": ""}, clear=False):
+            p = config._path_env("PA_TEST_PATH", "/tmp/fallback")
+        self.assertEqual(p, Path("/tmp/fallback").resolve())
+
+    def test_whitespace_falls_back_to_default(self):
+        with mock.patch.dict(os.environ, {"PA_TEST_PATH": "   "}, clear=False):
+            p = config._path_env("PA_TEST_PATH", "/tmp/fallback")
+        self.assertEqual(p, Path("/tmp/fallback").resolve())
+
+    def test_value_respected(self):
+        with mock.patch.dict(os.environ, {"PA_TEST_PATH": "/tmp"}, clear=False):
+            p = config._path_env("PA_TEST_PATH", "/tmp/fallback")
+        self.assertEqual(p, Path("/tmp").resolve())
+
+    def test_absent_uses_default(self):
+        with mock.patch.dict(os.environ, {}, clear=False) as env:
+            env.pop("PA_TEST_PATH", None)
+            p = config._path_env("PA_TEST_PATH", "/tmp/fallback")
+        self.assertEqual(p, Path("/tmp/fallback").resolve())
