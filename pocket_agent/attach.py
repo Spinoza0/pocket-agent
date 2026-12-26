@@ -75,9 +75,12 @@ def _sniff_image_ext(path: Path) -> str:
 def _delete_path(path: Path, mode: str = "") -> None:
     """Delete a file/folder per DELETE_MODE: to trash or permanently.
 
-    mode: 'trash' (macOS Trash, restorable) | 'permanent' (gone for good).
-    If mode is not trash → permanent. For trash we prefer send2trash, falling
-    back to osascript (Finder) when it's missing. For folders — rmtree/unlink.
+    mode: 'trash' (system trash — macOS Trash / Linux XDG trash, restorable) |
+    'permanent' (gone for good).
+    If mode is not trash → permanent. For trash we prefer send2trash (it moves
+    the file to the platform trash: macOS Trash on macOS, the XDG trash on
+    Linux), falling back to osascript (Finder) on macOS when it's missing.
+    For folders — rmtree/unlink.
     """
     mode = (mode or config.DELETE_MODE or "trash").lower()
     if mode == "trash":

@@ -278,7 +278,7 @@ MESSAGE_RETRY_DELAY: float = float(os.getenv("MESSAGE_RETRY_DELAY", "2.0"))
 AUTO_DELETE_ATTACH: bool = _env_bool("AUTO_DELETE_ATTACH", False)
 
 # DELETE_MODE — where to delete an attachment (for /clearattach and auto-delete):
-#   trash      — to the macOS Trash (restorable). Default value.
+#   trash      — to the system trash (macOS Trash / Linux XDG trash), restorable. Default value.
 #   permanent  — delete forever (no way to restore).
 DELETE_MODE: str = (os.getenv("DELETE_MODE", "trash").strip().lower() or "trash")
 

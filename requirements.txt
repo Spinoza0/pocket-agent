@@ -12,7 +12,7 @@ python-socks>=2.4.0
 # .env loading (optional — remove if not needed)
 python-dotenv>=1.0
 
-# Deleting files into the macOS Trash (DELETE_MODE=trash)
+# Deleting files into the system trash (macOS/Linux, DELETE_MODE=trash)
 send2trash>=1.8
 
 # TUI for the console status region (log + pinned status; handles terminal resize)

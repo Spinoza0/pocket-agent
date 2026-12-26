@@ -3,10 +3,12 @@
 import sys
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
+from pocket_agent import config as _config  # noqa: E402
 from pocket_agent import sessions as _s  # noqa: E402
 from pocket_agent import backends as _b  # noqa: E402
 from pocket_agent.backends import (  # noqa: E402
@@ -138,6 +140,15 @@ class TestHasSession(unittest.TestCase):
 
 class TestFindLatestSession(unittest.TestCase):
     """find_latest_session: returns the newest .jsonl (for --resume)."""
+
+    def setUp(self):
+        # Pin the backend: the real config.env on this machine may select
+        # opencode, but this class tests the claude JSONL scan.
+        self._backend = patch.object(_config, "AGENT_BACKEND", "claude")
+        self._backend.start()
+
+    def tearDown(self):
+        self._backend.stop()
 
     def test_returns_none_when_empty(self):
         self.assertIsNone(find_latest_session(Path("/nonexistent/xyz-123")))
