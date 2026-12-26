@@ -42,7 +42,7 @@ or your path.
 `git add -A` stages the whole working directory and can accidentally add
 `config.env`, `.session`, logs. Instead add **specific files**:
 ```bash
-git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent.sh setup.sh config.env.example requirements.txt
+git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent pocket-agent-setup config.env.example requirements.txt
 ```
 
 ### 2. Before every commit — check what is staged
@@ -103,9 +103,9 @@ not copy the PROXY/secret value into chat, messages, or documentation.
   `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
   `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
   `version`, `__main__`)
-- Scripts: `pocket-agent.sh` (launch), `setup.sh` (setup) — both use the shared
-  bash module `lib/env.sh` (Python choice + venv + dependencies).
-- Launch: `pocket-agent.sh`; setup: `setup.sh`
+- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup) — both use the
+  shared bash module `lib/env.sh` (Python choice + venv + dependencies).
+- Launch: `pocket-agent`; setup: `pocket-agent-setup`
 - Config example: `config.env.example` (fakes only!)
 - Docs: `README.md`, `AGENTS.md`
 - `requirements.txt`, `.gitignore`
@@ -165,7 +165,7 @@ bumped `main` does not automatically get a tag/release on every merge.
    `ModuleNotFoundError: pyrogram`. Tests must pass; if they fail, fix them
    before the release:
    ```bash
-   cd ~/StudioProjects/scripts/pocket-agent
+   cd /home/spinoza/pocket-agent
    .venv/bin/python -m unittest discover -s tests -v
    ```
    If you've added new logic — cover it with a test before the release.
@@ -287,7 +287,7 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   secret must decode to 16 bytes (or 17 with a `dd` marker, or an `ee` marker +
   a 16-byte key + a domain).
 - Proxy dependency — `python-socks` (module `python_socks`), **NOT** PySocks
-  (`socks`). In `run.sh` the check is `import pyrogram, python_socks, dotenv`
+  (`socks`). In `lib/env.sh` the check is `import pyrogram, python_socks, dotenv`
   (PySocks may be absent — don't check it).
 
 ### Kurigram `reply_text` does NOT support `quote`
