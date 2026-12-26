@@ -47,6 +47,31 @@ def is_bot_message(message: Message) -> bool:
     return getattr(message, "id", None) in _BOT_SENT
 
 
+# Duplicate-delivery guard: Telegram may redeliver the same update after a
+# reconnect (the client's ack never reached the server), and processing the
+# message twice would mean two agent runs and two answers. Key: (chat_id,
+# message_id) — message ids are unique per chat. Same TTL as the sent register.
+_SEEN_INCOMING: "dict[tuple[int, int], float]" = {}
+
+
+def mark_seen(message: Message) -> bool:
+    """Remember an incoming message id; True when it was already seen before
+    (a redelivery — the caller should skip the message)."""
+    mid = getattr(message, "id", None)
+    cid = getattr(getattr(message, "chat", None), "id", None)
+    if mid is None or cid is None:
+        return False
+    now = time.time()
+    key = (cid, mid)
+    if key in _SEEN_INCOMING:
+        return True
+    stale = [k for k, ts in _SEEN_INCOMING.items() if now - ts > _SENT_TTL]
+    for k in stale:
+        _SEEN_INCOMING.pop(k, None)
+    _SEEN_INCOMING[key] = now
+    return False
+
+
 # The active working directory for path masking, set per-message by the handlers
 # so every send (reply/attachment/error) hides this real path even when a call
 # site doesn't pass `cwd` explicitly. A ContextVar scopes it to the message being
