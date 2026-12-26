@@ -140,10 +140,17 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
     elif cmd == "/clearattach":
         # Delete downloaded attachments (.pocket_agent_attach) in the current dir.
         # To trash or permanently — per DELETE_MODE. Report how many were deleted.
-        await _clear_attach(message, active, sandbox=sandbox, root=str(root))
+        # "all" — the same over EVERY project of the current root.
+        if len(parts) > 1 and parts[1].lower() == "all":
+            await _clear_attach_all(message, root, user_id)
+        else:
+            await _clear_attach(message, active, sandbox=sandbox, root=str(root))
 
     elif cmd == "/attachsize":
-        await _attach_size(message, active, root=str(root))
+        if len(parts) > 1 and parts[1].lower() == "all":
+            await _attach_size_all(message, root, user_id)
+        else:
+            await _attach_size(message, active, root=str(root))
 
     else:
         return
@@ -298,3 +305,67 @@ async def _attach_size(message, active: str, root: str = ""):
         i18n.t("cmd.attach_size", count=count, size=_fmt_bytes(size), path=attach_dir),
         cwd=active,
     )
+
+
+def _attach_dirs(root: Path, user_id: int) -> list[Path]:
+    """Existing .pocket_agent_attach dirs of every project under root."""
+    dirs = []
+    for p in store.list_projects(user_id, root=root):
+        d = p / ".pocket_agent_attach"
+        if d.exists():
+            dirs.append(d)
+    return dirs
+
+
+async def _clear_attach_all(message, root: Path, user_id: int):
+    """/clearattach all: delete the attachments of EVERY project of the root.
+
+    Same semantics as /clearattach (DELETE_MODE, empty folders included), applied
+    to each project one by one; reports the totals and the cleaned project names.
+    """
+    dirs = _attach_dirs(root, user_id)
+    if not dirs:
+        await _reply(message, i18n.t("cmd.clear_attach_all_none"))
+        return
+    mode = (config.DELETE_MODE or "trash").lower()
+    where = i18n.t("cmd.trash") if mode == "trash" else i18n.t("cmd.permanent")
+    count = 0
+    size = 0
+    names = []
+    errs = []
+    for d in dirs:
+        count += len([p for p in d.rglob("*") if p.is_file()])
+        size += _dir_size(d)
+        names.append(d.parent.name)
+        try:
+            _delete_path(d, mode)
+        except Exception as e:
+            errs.append(f"{d.parent.name}: {e}")
+    msg = i18n.t("cmd.clear_attach_all_done", count=count, size=_fmt_bytes(size),
+                 where=where, projects=", ".join(names))
+    if errs:
+        msg += "\n" + i18n.t("cmd.clear_attach_err", e="; ".join(errs))
+    await _reply(message, msg)
+
+
+async def _attach_size_all(message, root: Path, user_id: int):
+    """/attachsize all: a report over the attachments of EVERY project of the root.
+
+    Only projects that actually hold files are listed, plus the overall totals.
+    """
+    rows = []
+    count = 0
+    size = 0
+    for d in _attach_dirs(root, user_id):
+        if not any(d.iterdir()):
+            continue
+        n = len([p for p in d.rglob("*") if p.is_file()])
+        s = _dir_size(d)
+        count += n
+        size += s
+        rows.append(f"{d.parent.name}: {n}, ~{_fmt_bytes(s)}")
+    if not rows:
+        await _reply(message, i18n.t("cmd.attach_size_all_none"))
+        return
+    await _reply(message, i18n.t("cmd.attach_size_all", count=count,
+                                 size=_fmt_bytes(size), projects="\n".join(rows)))
