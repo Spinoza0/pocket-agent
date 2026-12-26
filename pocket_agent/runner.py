@@ -63,7 +63,7 @@ async def run_agent(
     # normal launch below); opencode sessions are immutable — the backend
     # deletes the current session and returns an empty result, which the
     # handlers turn into the localized "context cleared" message.
-    cleared = handle_clear(prompt, cwd)
+    cleared = handle_clear(prompt, cwd, resume_session_id)
     if cleared is not None:
         logger.info("Cleared the current session in %s (opencode /clear)", cwd)
         return cleared

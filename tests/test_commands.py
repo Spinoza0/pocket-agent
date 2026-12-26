@@ -20,6 +20,7 @@ def _st(active="/proj/p1", name="p1"):
     st.get_active_root.return_value = active
     st.active_name.return_value = name
     st.set_active = MagicMock()
+    st.chat_sessions = {"1": "sess1"}
     return st
 
 
@@ -43,9 +44,6 @@ class TestOnCommand(unittest.TestCase):
         self._hint = patch.object(commands, "format_command_hint", return_value="hint")
         self._hint.start()
         self.addCleanup(self._hint.stop)
-        self._sess = patch.object(commands, "find_latest_session", return_value="sess1")
-        self._sess.start()
-        self.addCleanup(self._sess.stop)
         self._kill = patch.object(commands, "kill_bot_procs", return_value=(2, []))
         self._kill.start()
         self.addCleanup(self._kill.stop)
