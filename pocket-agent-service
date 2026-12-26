@@ -98,18 +98,43 @@ cmd_start() {
         return 0
     fi
 
-    echo "$(lib_msg service.starting)" | sed "s|{log}|$LOG_FILE|"
     # The launcher exec()s the bot, so $! is the bot's own pid.
+    local log_offset
+    log_offset="$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)"
     nohup "$DIR/pocket-agent" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
     local newpid=$!
+
+    echo "$(lib_msg service.initializing)" | sed "s|{log}|$LOG_FILE|"
     sleep 3
     if ! _pid_alive "$newpid"; then
         echo "$(lib_msg service.start_failed)"
         tail -5 "$LOG_FILE" 2>/dev/null || true
+        rm -f "$PID_FILE"
         exit 1
     fi
     echo "$newpid" > "$PID_FILE"
-    echo "$(lib_msg service.started)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
+
+    # Wait for the bot to come UP: it prints client.running (en/ru) right
+    # before idle(), i.e. when it is connected and waiting for messages. Only
+    # the NEW log content counts (log_offset) — old runs also contain the line.
+    # On timeout the process stays alive (slow install) — report that and let
+    # the log tell the rest.
+    local i
+    for i in $(seq 1 600); do
+        if ! _pid_alive "$newpid"; then
+            echo "$(lib_msg service.start_failed)"
+            tail -5 "$LOG_FILE" 2>/dev/null || true
+            rm -f "$PID_FILE"
+            exit 1
+        fi
+        if tail -c +"$((log_offset + 1))" "$LOG_FILE" 2>/dev/null \
+                | grep -qE "Waiting for Telegram messages|Жду сообщения в Telegram"; then
+            echo "$(lib_msg service.bot_up)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
+            return 0
+        fi
+        sleep 1
+    done
+    echo "$(lib_msg service.still_initializing)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
 }
 
 cmd_stop() {
