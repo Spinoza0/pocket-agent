@@ -4,6 +4,10 @@ Each migration rewrites config.env in place when the launched version first read
 it. New migrations are appended to MIGRATIONS (in order) — the caller just invokes
 run_migrations() and never needs to change main code. A migration runs once when
 its marker is absent from the file; the marker is written back so it doesn't rerun.
+
+Beyond the line rewrites, run_migrations() also moves the secret keys (API_ID,
+API_HASH, PHONE, PROXY) from config.env into a separate secrets.env next to it
+(mode 600) — see SECRET_KEYS and _migrate_secrets().
 """
 
 import os
@@ -76,6 +80,62 @@ def run_migrations(env_file: Path | None) -> None:
         return
     for marker, apply_fn in MIGRATIONS:
         _rewrite(env_file, apply_fn)
+    # Last: the secret keys are moved out of config.env (after the renames above,
+    # so a legacy MT_PROXY has already become PROXY by this point).
+    _migrate_secrets(env_file)
+
+
+# The secret keys that live in secrets.env (mode 600), not in config.env.
+SECRET_KEYS = ("API_ID", "API_HASH", "PHONE", "PROXY")
+
+
+def _migrate_secrets(env_file: Path) -> None:
+    """Move the SECRET_KEYS lines from config.env into secrets.env (mode 0600).
+
+    Idempotent by construction: after the move the keys are gone from config.env,
+    so the migration never reruns. Keys already present in secrets.env keep their
+    value there (the existing secrets.env wins). No-op when config.env holds none
+    of the secret keys.
+    """
+    try:
+        lines = env_file.read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return
+    kept: list[str] = []
+    moved: list[tuple[str, str]] = []  # (key, original line)
+    for line in lines:
+        body = line.split("#", 1)[0].strip()
+        key = body.split("=", 1)[0].strip() if "=" in body else ""
+        if key in SECRET_KEYS:
+            moved.append((key, line))
+        else:
+            kept.append(line)
+    if not moved:
+        return
+
+    secrets_file = env_file.parent / "secrets.env"
+    existing_keys: set[str] = set()
+    out: list[str] = []
+    if secrets_file.is_file():
+        try:
+            out = secrets_file.read_text(encoding="utf-8").splitlines()
+            for ln in out:
+                body = ln.split("#", 1)[0].strip()
+                if "=" in body:
+                    existing_keys.add(body.split("=", 1)[0].strip())
+        except OSError:
+            out, existing_keys = [], set()
+    if out and out[-1].strip():
+        out.append("")
+    for key, line in moved:
+        if key not in existing_keys:
+            out.append(line)
+    try:
+        secrets_file.write_text("\n".join(out) + "\n", encoding="utf-8")
+        secrets_file.chmod(0o600)
+        env_file.write_text("\n".join(kept) + "\n", encoding="utf-8")
+    except OSError:
+        pass
 
 
 def promote_env_legacy() -> None:

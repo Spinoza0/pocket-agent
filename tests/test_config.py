@@ -1,5 +1,6 @@
 """Unit tests for config.py: bot version consistency."""
 
+import os
 import sys
 import tempfile
 import unittest
@@ -45,6 +46,36 @@ class TestFindConfigEnv(unittest.TestCase):
         agent_dir.mkdir(parents=True, exist_ok=True)
         found = config._find_config_env([agent_dir / "config.env"])
         self.assertIsNone(found)
+
+
+class TestSecretsEnvLoading(unittest.TestCase):
+    """secrets.env next to config.env is loaded with override=True (secrets win)."""
+
+    def test_secrets_override_config(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "config.env").write_text("API_ID=1\nPHONE=+1000\n", encoding="utf-8")
+        (d / "secrets.env").write_text("PHONE=+2000\nAPI_HASH=abc\n", encoding="utf-8")
+        with mock.patch.object(config, "_find_config_env",
+                               return_value=d / "config.env"), \
+             mock.patch.dict(os.environ, {}, clear=True):
+            cfg_path, sec_path = config._load_dotenv_files()
+            # Assert inside the context: patch.dict restores os.environ on exit.
+            self.assertEqual(cfg_path, d / "config.env")
+            self.assertEqual(sec_path, d / "secrets.env")
+            self.assertEqual(os.environ["API_ID"], "1")
+            self.assertEqual(os.environ["PHONE"], "+2000")
+            self.assertEqual(os.environ["API_HASH"], "abc")
+
+    def test_no_secrets_file(self):
+        d = Path(tempfile.mkdtemp())
+        (d / "config.env").write_text("API_ID=7\n", encoding="utf-8")
+        with mock.patch.object(config, "_find_config_env",
+                               return_value=d / "config.env"), \
+             mock.patch.dict(os.environ, {}, clear=True):
+            cfg_path, sec_path = config._load_dotenv_files()
+            self.assertEqual(cfg_path, d / "config.env")
+            self.assertIsNone(sec_path)
+            self.assertEqual(os.environ["API_ID"], "7")
 
 
 class TestBuildClientProxy(unittest.TestCase):
