@@ -214,7 +214,8 @@ AGENT_SYSTEM_PROMPT: str = os.getenv("AGENT_SYSTEM_PROMPT", "").strip()
 
 # ATTACHMENT_SYSTEM_PROMPT — how to mark files the agent creates as attachments
 # to send back (save the result into .pocket_agent_attach and print a
-# "[FILE: path]" marker line). Merged with AGENT_SYSTEM_PROMPT into the single
+# "[FILE: path]" marker line) plus the answer-style rule (minimal narration,
+# short final answer). Merged with AGENT_SYSTEM_PROMPT into the single
 # system prompt of every call (see backends._system_prompt). An empty/absent
 # value falls back to the built-in instruction below (attachments stay on); set
 # the text to override it.
@@ -241,7 +242,15 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "CURRENT message: files already sitting in '.pocket_agent_attach' from "
        "earlier requests belong to other conversations and were delivered "
        "there — do not mark them again. If you created no file to send, print "
-       "nothing."
+       "nothing.\n\n"
+       "Answer style. While working, keep text to a minimum: no running "
+       "commentary ('now I will...', 'checking...', 'generating...'), no "
+       "plans, no description of your steps — the user needs the result, not "
+       "the process. In your FINAL answer deliver the result itself: when the "
+       "answer is a generated file, at most one short sentence (e.g. 'Done.') "
+       "— nothing more. Expand ONLY when the user explicitly asked for details "
+       "or explanations in their message; then answer that part fully, still "
+       "without process narration."
 )
 
 # The root within which the bot may create/switch projects.

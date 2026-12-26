@@ -12,6 +12,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pocket_agent import handlers  # noqa: E402
+from pocket_agent.backends import AgentResult  # noqa: E402
 
 
 def _msg(caption=None, photo=None, audio=None, voice=None, video=None,
@@ -37,6 +38,52 @@ def _st():
 def _run_finished(coro):
     """Run a coroutine and drain the background task it may start."""
     return asyncio.run(coro)
+
+
+class TestRunAndReplyMarkersOnly(unittest.TestCase):
+    """A markers-only answer must send the files ALONE — no empty text message."""
+
+    def _run(self, result_text):
+        st = MagicMock()
+        st.get_active_root.return_value = "/tmp/proj"
+        st.chat_sessions = {}
+        run_mock = AsyncMock(return_value=AgentResult(text=result_text, session_id="s"))
+        split_mock = AsyncMock(return_value=None)
+        attach_mock = AsyncMock(return_value=None)
+        with patch.object(handlers, "run_agent", run_mock), \
+             patch.object(handlers, "_reply",
+                          AsyncMock(return_value=SimpleNamespace(
+                              chat=SimpleNamespace(id=99), id=7))), \
+             patch.object(handlers, "_send_split", split_mock), \
+             patch.object(handlers, "_send_result_attachments", attach_mock), \
+             patch.object(handlers, "store"):
+            msg = SimpleNamespace(
+                id=1, chat=SimpleNamespace(id=99),
+                from_user=SimpleNamespace(id=1),
+                reply_to_message=None, text="hi", caption=None)
+            asyncio.run(handlers._run_and_reply(
+                SimpleNamespace(delete_messages=AsyncMock()), msg, st, "hi", []))
+        return split_mock, attach_mock
+
+    def test_markers_only_sends_files_alone(self):
+        split_mock, attach_mock = self._run("[FILE: a.png]")
+        split_mock.assert_not_awaited()
+        attach_mock.assert_awaited_once()
+        self.assertEqual(attach_mock.call_args.args[2], ["a.png"])
+
+    def test_text_with_markers_sends_both(self):
+        split_mock, attach_mock = self._run("Done. [FILE: a.png]")
+        split_mock.assert_awaited_once()
+        self.assertEqual(split_mock.call_args.args[1], "Done.")
+        attach_mock.assert_awaited_once()
+        self.assertEqual(attach_mock.call_args.args[2], ["a.png"])
+
+    def test_truly_empty_still_reports(self):
+        split_mock, attach_mock = self._run("")
+        split_mock.assert_awaited_once()
+        self.assertIn("empty", split_mock.call_args.args[1].lower())
+        attach_mock.assert_awaited_once()
+        self.assertEqual(attach_mock.call_args.args[2], [])
 
 
 class TestHandleAttachment(unittest.TestCase):

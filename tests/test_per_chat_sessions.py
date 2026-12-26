@@ -82,6 +82,11 @@ class TestAttachmentPromptRule(unittest.TestCase):
         from pocket_agent import config
         self.assertIn("CURRENT message", config.ATTACHMENT_SYSTEM_PROMPT)
 
+    def test_prompt_requires_minimal_narration(self):
+        from pocket_agent import config
+        self.assertIn("Answer style", config.ATTACHMENT_SYSTEM_PROMPT)
+        self.assertIn("at most one short sentence", config.ATTACHMENT_SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()
