@@ -33,7 +33,7 @@ from .attach import (
 )
 from .reply import _reply, _send_attachment, _send_split, _send_with_retry, is_bot_message, mark_seen, set_active_cwd
 from .runner import extract_file_markers
-from .sandbox import _is_sandbox_message, _strip_sandbox_prefix
+from .sandbox import _is_forward, _is_sandbox_message, _strip_sandbox_prefix
 from .status import _is_model_unavailable, _is_run_error, _report_run_error
 from .reply_context import collect_reply_context
 
@@ -142,6 +142,10 @@ async def on_all_message(client, message: Message):
     has_attach = _has_any_attach(message)
     if _is_sandbox_message(text) or (has_attach and _is_sandbox_message(caption)):
         if not _is_allowed_user(user_id):
+            return
+        # A forward keeps the original text, so a forwarded '@leg ...' copy
+        # would otherwise reach the sandbox as a fresh request. Skip it.
+        if _is_forward(message):
             return
         await on_sandbox(client, message)
         return

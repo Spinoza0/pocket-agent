@@ -1,7 +1,7 @@
 """Sandbox detection: the SANDBOX_COMMAND trigger and message recognition.
 
 The sandbox handling itself (on_sandbox) lives in handlers.py — it launches the
-other handlers. Here we only keep pure predicates over the message string.
+other handlers. Here we only keep pure predicates over the message.
 """
 
 from . import config
@@ -38,3 +38,14 @@ def _strip_sandbox_prefix(text: str) -> str:
     t = text.lstrip()
     rest = t[len(SANDBOX_PREFIX):]
     return rest.lstrip(" \t\r\n")
+
+
+def _is_forward(message) -> bool:
+    """Whether the message is a forwarded copy (its forward header is set).
+
+    A forward keeps the original text, so a forwarded '@helpbot ...' would
+    otherwise reach the sandbox as if it were a fresh request. Kurigram fills
+    forward_origin from the message's forward header; it stays None for
+    messages that were not forwarded.
+    """
+    return getattr(message, "forward_origin", None) is not None
