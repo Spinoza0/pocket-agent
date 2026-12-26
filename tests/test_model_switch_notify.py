@@ -60,12 +60,12 @@ class TestModelSwitchNotify(unittest.TestCase):
             return run_agent_side_effect(calls)
 
         client = SimpleNamespace(delete_messages=AsyncMock())
-        st = SimpleNamespace(project_root="/tmp/proj")
+        st = SimpleNamespace(project_root="/tmp/proj", chat_sessions={}, user_id=1)
 
         with patch.object(handlers, "run_agent", _fake_run_agent), \
              patch.object(handlers, "_send_with_retry", _fake_send_with_retry), \
              patch.object(handlers, "_send_split", AsyncMock(return_value=None)), \
-             patch.object(handlers, "find_latest_session", lambda p: None), \
+             patch.object(handlers, "store"), \
              patch.object(handlers, "_reply", lambda m, t: SimpleNamespace(chat=SimpleNamespace(id=1), id=10)), \
              patch.object(handlers.asyncio, "sleep", AsyncMock(return_value=None)):
             await handlers._run_and_reply(client, message, st, "test", [], cwd="/tmp/proj")

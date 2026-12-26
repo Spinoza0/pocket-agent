@@ -10,7 +10,6 @@ from pyrogram.types import Message
 
 from . import config, i18n, sandbox
 from .runner import format_command_hint
-from .backends import find_latest_session
 from .sessions import is_safe_project_name, store
 from .access import _author
 from .process import _active_tasks, _bot_proc_pids, kill_bot_procs
@@ -82,8 +81,9 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
             await _reply(message, i18n.t("cmd.project_not_found", name=name))
             return
         st.set_active(sandbox, str(proj), name)
-        # We do NOT reset the session: this project has its own session, and on
-        # the next request find_latest_session picks it from disk for --resume.
+        # The old session belongs to the previous project: forget this chat's
+        # session so the next request starts a fresh one in the new project.
+        st.chat_sessions.pop(str(message.chat.id), None)
         store.update(st)
         suffix = "f" if config.AGENT_GENDER == "female" else "m"
         await _reply(message, i18n.t(f"cmd.switched_{suffix}", name=name))
@@ -96,6 +96,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         proj = root / name
         proj.mkdir(parents=True, exist_ok=True)
         st.set_active(sandbox, str(proj), name)
+        st.chat_sessions.pop(str(message.chat.id), None)
         store.update(st)
         await _reply(message, i18n.t("cmd.created", name=name))
 
@@ -108,7 +109,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         if _mask_cwd(str(root), str(active)) != "/":
             lines.append(i18n.t("cmd.status_root", label=label, root=root))
         lines.append(i18n.t("cmd.status_active", path=active or "/"))
-        _sid = find_latest_session(Path(active))
+        _sid = st.chat_sessions.get(str(message.chat.id)) or ""
         lines.append(i18n.t("cmd.status_session", sid=_sid or "(new)"))
         lines.append(
             i18n.t("cmd.status_tasks", tasks=len(_bot_proc_pids), active=len(_active_tasks))
