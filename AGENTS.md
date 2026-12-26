@@ -27,14 +27,15 @@ This project holds real data that must not be committed:
 
 | File / data | What it is | Status |
 |---|---|---|
-| `config.env` | Real settings: API_ID, API_HASH, PHONE, **PROXY (secret)**, ALLOWED_USERS | ❌ Do NOT commit |
+| `config.env` | Real settings: ALLOWED_USERS, agent and behaviour options | ❌ Do NOT commit |
+| `secrets.env` | The secret values: API_ID, API_HASH, PHONE, **PROXY (secret)** — mode 600, next to config.env | ❌ Do NOT commit |
 | `pocket-agent.session` | MTProto-client authorization (Telegram login) | ❌ Do NOT commit |
 | `state.json` | User session state | ❌ Do NOT commit |
 | `PROXY` secret | Access key to the Telegram proxy | ❌ NEVER publish |
 
-`config.env.example` — the **ONLY** configuration file that may be committed.
-It must contain **only fake data** (placeholders), no real proxy host, secret,
-or your path.
+`config.env.example` and `secrets.env.example` — the **ONLY** configuration
+files that may be committed. They must contain **only fake data**
+(placeholders), no real proxy host, secret, or your path.
 
 ## Mandatory rules
 
@@ -42,7 +43,7 @@ or your path.
 `git add -A` stages the whole working directory and can accidentally add
 `config.env`, `.session`, logs. Instead add **specific files**:
 ```bash
-git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent pocket-agent-setup config.env.example requirements.txt
+git add pocket_agent/ tests/ lib/ README.md AGENTS.md pocket-agent pocket-agent-setup config.env.example secrets.env.example requirements.txt
 ```
 
 ### 2. Before every commit — check what is staged
@@ -106,13 +107,14 @@ not copy the PROXY/secret value into chat, messages, or documentation.
 - Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup) — both use the
   shared bash module `lib/env.sh` (Python choice + venv + dependencies).
 - Launch: `pocket-agent`; setup: `pocket-agent-setup`
-- Config example: `config.env.example` (fakes only!)
+- Config example: `config.env.example`, `secrets.env.example` (fakes only!)
 - Docs: `README.md`, `AGENTS.md`
 - `requirements.txt`, `.gitignore`
 
 ## What is forbidden to commit (in `.gitignore`, but verify manually)
 
 - `config.env` — real settings
+- `secrets.env` — the secret values (API_ID, API_HASH, PHONE, PROXY)
 - `*.session` — authorization
 - `state.json` — state
 - `.venv/`, `__pycache__/`, `*.log`, `.DS_Store`
@@ -121,7 +123,7 @@ not copy the PROXY/secret value into chat, messages, or documentation.
 ## Pre-push check command (one line)
 
 ```bash
-git status --short && git diff --cached --name-only | grep -E "config\.env$|\.session$|state\.json" && echo "❗ SECRET IN INDEX — STOP" || echo "✅ clean"
+git status --short && git diff --cached --name-only | grep -E "config\.env$|secrets\.env$|\.session$|state\.json" && echo "❗ SECRET IN INDEX — STOP" || echo "✅ clean"
 ```
 
 If it prints "❗ SECRET IN INDEX" — do NOT push. Remove the file from the index, fix it.
@@ -241,6 +243,21 @@ subprocess/MTProto/terminal, leave it out and note it — that path is manual.
 ## Technical notes (pitfalls)
 
 Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
+
+### Secrets file — `secrets.env`
+
+- The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) live in
+  `secrets.env` (mode 600) **next to the found config.env** — the same folder,
+  resolved the same way. `config.py` loads it after config.env with
+  `override=True`, so the secret values win over stale copies in config.env.
+- `migrations._migrate_secrets()` moves the four keys from an existing
+  config.env into secrets.env on the first launch. Idempotent by construction:
+  after the move the keys are gone from config.env; keys already present in
+  secrets.env keep their value there. It runs AFTER the key-rename migrations
+  (so a legacy `MT_PROXY` has already become `PROXY`).
+- `setup.py` writes the four keys to `~/.pocket-agent/secrets.env` (chmod 600,
+  `.bak` on edit) and everything else to config.env.
+- The launcher's placeholder check (`pocket-agent`) greps BOTH files.
 
 ### Agent backends (claude / opencode)
 

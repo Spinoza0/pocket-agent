@@ -54,20 +54,20 @@ Install via [Homebrew](https://brew.sh) from the tap:
 brew install Spinoza0/tap/pocket-agent
 ```
 
-Then run the interactive setup (asks parameters by groups, creates or updates `~/.pocket-agent/config.env`) and launch the bot:
+Then run the interactive setup (asks parameters by groups, creates or updates `~/.pocket-agent/config.env` and `secrets.env`) and launch the bot:
 
 ```bash
-pocket-agent-setup   # setup: prompt for parameters, create or update config.env
+pocket-agent-setup   # setup: prompt for parameters, create or update config.env + secrets.env
 pocket-agent         # launch the bot (creates venv and installs dependencies itself)
 ```
 
-`pocket-agent-setup` — interactive setup: it asks parameters by groups (mandatory and optional) and creates `~/.pocket-agent/config.env`. If the file already exists it edits it (makes a `config.env.bak` copy and shows the current values; Enter — keep, a new value — replace). The setup asks for `AGENT_BACKEND` (claude or opencode) and defaults the launch command to it.
+`pocket-agent-setup` — interactive setup: it asks parameters by groups (mandatory and optional) and creates `~/.pocket-agent/config.env`. The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) are written to `~/.pocket-agent/secrets.env` next to it, with mode 600. If the files already exist they are edited instead (a `.bak` copy is made and the current values shown; Enter — keep, a new value — replace). The setup asks for `AGENT_BACKEND` (claude or opencode) and defaults the launch command to it.
 
 `pocket-agent` — launch: it creates the virtual environment (`venv`), installs the dependencies from `requirements.txt` and runs the bot. Both scripts pick a suitable Python (≥3.10) and prepare the environment automatically via the shared module `lib/env.sh` — nothing needs to be run manually.
 
 ### Migrating from claude-tg-bot
 
-The data directory moved from `~/.claude-tg-bot` to `~/.pocket-agent`. Copy your `config.env` over — the `CLAUDE_*` keys are renamed automatically (one-time migrations: `CLAUDE_COMMAND` → `AGENT_COMMAND`, etc.). The Telegram login session does not migrate: either log in once more, or copy/rename the old `claude-tg-bot.session` to `pocket-agent.session` in the new directory.
+The data directory moved from `~/.claude-tg-bot` to `~/.pocket-agent`. Copy your `config.env` over — the `CLAUDE_*` keys are renamed automatically (one-time migrations: `CLAUDE_COMMAND` → `AGENT_COMMAND`, etc.), and the secret keys (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) are moved into `secrets.env` (mode 600) on the first launch. The Telegram login session does not migrate: either log in once more, or copy/rename the old `claude-tg-bot.session` to `pocket-agent.session` in the new directory.
 
 ## Configuring `config.env`
 
@@ -78,10 +78,14 @@ The data directory moved from `~/.claude-tg-bot` to `~/.pocket-agent`. Copy your
 
 **The file is mandatory.** If it's absent in both places the bot exits at startup (crashes with a message saying where to put `config.env`), and `pocket-agent` reports this and exits. Without the secrets (`API_ID`/`API_HASH`/`PHONE`) the bot won't start either — `validate()` reports it.
 
+### Secrets: `secrets.env`
+
+The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) live in a separate file — `secrets.env` — **next to `config.env`** (same folder: `~/.pocket-agent/` or the pocket-agent directory), with mode 600. It is loaded after `config.env` and **overrides** it, so a stale copy of a secret in `config.env` never wins. Copy `secrets.env.example` to `secrets.env` and fill it in, or let `pocket-agent-setup` create it. An existing `config.env` that still holds these keys is migrated into `secrets.env` automatically on the first launch. Everything else (access lists, agent settings, behaviour) stays in `config.env`.
+
 Mandatory values:
 
-- `API_ID`, `API_HASH` — from [https://my.telegram.org/apps](https://my.telegram.org/apps)
-- `PHONE` — the Telegram account number
+- `API_ID`, `API_HASH` (in `secrets.env`) — from [https://my.telegram.org/apps](https://my.telegram.org/apps)
+- `PHONE` (in `secrets.env`) — the Telegram account number
 - `ALLOWED_USERS` — Telegram user_id (see below)
 - `ALLOWED_CHAT_IDS` — the id of the chat where the bot answers (see below)
 - `PROJECTS_ROOT` — the projects root where the bot is allowed to work (see below)
@@ -89,7 +93,7 @@ Mandatory values:
 Optional:
 
 - `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Both continue sessions started in the terminal and are continued from the terminal.
-- `PROXY` — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
+- `PROXY` (in `secrets.env`) — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
 - `AGENT_COMMAND` — the command that launches the agent. Default depends on `AGENT_BACKEND` (`claude` / `opencode`). You can specify another wrapper.
 - `COMMAND_ARGS` — additional command-line arguments appended to `AGENT_COMMAND`. Specified as one string and split into individual arguments. For example, for a Cline wrapper: `--provider openai-compatible`. For plain `claude`/`opencode` it's usually not needed and left empty.
 - `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (an `API Error` / `Cannot connect` / `502`/`503` answer). It's substituted **instead of** `COMMAND_ARGS` when retrying — usually pointing at a different provider/model (for opencode e.g. `-m provider/model`). The bot alternates the base and alternative sets up to a `RETRY_LIMIT` chain, with a growing pause. If empty — the request retries with the base arguments without changing the model. On switching to the fallback set the bot notifies the user in Telegram (once on the switch and once when the fallback model answered).

@@ -7,6 +7,10 @@ The file is looked up in two places (by priority):
   1. ~/.pocket-agent/config.env        — the folder that holds the sandbox;
   2. <pocket-agent folder>/config.env  — next to the launch script.
 
+The secret values (API_ID, API_HASH, PHONE, PROXY) live in a separate
+secrets.env next to the found config.env (mode 600) and are loaded with
+override=True, so they win over stale copies in config.env.
+
 If the file is found in neither, the bot exits (see validate(): it raises a
 RuntimeError stating where config.env should be).
 """
@@ -54,20 +58,32 @@ CONFIG_ENV_CANDIDATES = [
 ]
 
 
-try:
+def _load_dotenv_files() -> tuple[Optional[Path], Optional[Path]]:
+    """Load config.env, then secrets.env from the same folder (secrets win).
+
+    Returns (config_path, secrets_path); secrets_path is None when there is no
+    secrets.env next to config.env. Raises ImportError without python-dotenv.
+    """
     from dotenv import load_dotenv
 
-    _env_file = _find_config_env()
-    if _env_file is not None:
-        load_dotenv(_env_file)
-        # The module path, so the bot can show where the config was read from.
-        CONFIG_ENV_PATH: Optional[Path] = _env_file
-    else:
-        # The file is missing everywhere — validate() will stop the run.
-        CONFIG_ENV_PATH: Optional[Path] = None
+    env_file = _find_config_env()
+    secrets_file: Optional[Path] = None
+    if env_file is not None:
+        load_dotenv(env_file)
+        cand = env_file.parent / "secrets.env"
+        if cand.is_file():
+            # override=True — the secret values win over stale copies in config.env
+            load_dotenv(cand, override=True)
+            secrets_file = cand
+    return env_file, secrets_file
+
+
+try:
+    CONFIG_ENV_PATH, SECRETS_ENV_PATH = _load_dotenv_files()
 except ImportError:
     # python-dotenv is optional: variables can be set manually
     CONFIG_ENV_PATH: Optional[Path] = None
+    SECRETS_ENV_PATH: Optional[Path] = None
 
 
 # ---------------------------------------------------------------------------
