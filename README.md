@@ -2,6 +2,11 @@
 
 **English** · [Русский](README.ru.md)
 
+> [!IMPORTANT]
+> **This repository was renamed to [pocket-agent](https://github.com/Spinoza0/pocket-agent).**
+> claude-tg-bot is no longer maintained. The new version is installed like this:
+> `brew install Spinoza0/tap/pocket-agent`, then `pocket-agent-setup` and `pocket-agent`.
+
 A Telegram bot for managing **Claude**.
 
 The bot runs as a **userbot on an MTProto client over the MTProto protocol** via

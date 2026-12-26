@@ -21,6 +21,47 @@ set -euo pipefail
 DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$DIR"
 
+# --- Sunset: the project moved to pocket-agent. -----------------------------
+# Show the message and exit before any venv/dependency/config work — the bot
+# no longer runs in this release. The message language follows BOT_LANG from
+# config.env (the same lookup the bot uses: ~/.claude-tg-bot first); the
+# default is English.
+SUNSET_LANG=""
+for _f in "${HOME}/.claude-tg-bot/config.env" "$DIR/config.env"; do
+    if [ -f "$_f" ]; then
+        SUNSET_LANG="$({ grep -E '^[[:space:]]*(export[[:space:]]+)?BOT_LANG=' "$_f" 2>/dev/null || true; } | tail -1 | cut -d= -f2- | tr -d "\"'" | tr -d '[:space:]' | tr '[:upper:]' '[:lower:]')"
+        break
+    fi
+done
+if [ "$SUNSET_LANG" = "ru" ]; then
+    cat <<'EOF'
+⚠️  claude-tg-bot больше не поддерживается.
+
+Проект переехал в pocket-agent — тот же Telegram-бот, но с поддержкой
+OpenCode наряду с Claude Code:
+
+  brew install Spinoza0/tap/pocket-agent
+  pocket-agent-setup    # настройка
+  pocket-agent          # запуск
+
+Repo: https://github.com/Spinoza0/pocket-agent
+EOF
+else
+    cat <<'EOF'
+⚠️  claude-tg-bot is no longer maintained.
+
+The project moved to pocket-agent — the same Telegram bot, now with OpenCode
+support alongside Claude Code:
+
+  brew install Spinoza0/tap/pocket-agent
+  pocket-agent-setup    # setup
+  pocket-agent          # launch
+
+Repo: https://github.com/Spinoza0/pocket-agent
+EOF
+fi
+exit 0
+
 # --- 0. Prepare the environment (Python + venv + deps) ----------------------
 # Moved into the shared module lib/env.sh so claude-tg-bot-setup can use it too.
 # setup_env() picks Python >=3.10, creates/recreates the venv, installs the
