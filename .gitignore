@@ -33,8 +33,11 @@ dist/
 # ============================================================
 # Bot secrets and settings — must never be committed
 # ============================================================
-# The real config with secrets (API_ID, API_HASH, PHONE, MT_PROXY, ALLOWED_USERS)
+# The real config (ALLOWED_USERS and the non-secret settings)
 config.env
+
+# The secret values (API_ID, API_HASH, PHONE, PROXY) — mode 600
+secrets.env
 
 # The MTProto client auth file (Telegram login session) — a secret,
 # and the related SQLite files (WAL journal, SHM) — recreated at runtime, git junk

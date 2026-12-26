@@ -38,8 +38,9 @@ if [ ! -f "$CONFIG_ENV" ]; then
     CONFIG_ENV="$DIR/config.env"
 fi
 
-# Apply any one-time config.env migrations (e.g. legacy key renames) before the
-# bot reads it, so main code never has to change when a new migration is added.
+# Apply any one-time config.env migrations (e.g. legacy key renames, moving the
+# secret keys to secrets.env) before the bot reads it, so main code never has
+# to change when a new migration is added.
 if [ -f "$CONFIG_ENV" ]; then
     "$VENV/bin/python" -m pocket_agent.migrations "$CONFIG_ENV" 2>/dev/null || true
 fi
@@ -62,10 +63,15 @@ if [ ! -f "$CONFIG_ENV" ]; then
     exit 1
 else
 
-    # Placeholders that must be replaced.
+    # Placeholders that must be replaced. The secret keys (API_ID/API_HASH/PHONE)
+    # live in secrets.env next to config.env, so both files are checked.
     # We check the WHOLE lines of the form KEY=PLACEHOLDER (via ^ and $ anchors),
     # so we don't catch substrings — e.g. the number 123456789 inside a real API_HASH.
-    UNSET=$(grep -E -e "^API_ID=CHANGE_ME$" -e "^API_HASH=CHANGE_ME$" -e "^API_ID=0$" -e "^PHONE=\+7XXXXXXXXXX$" -e "^ALLOWED_USERS=123456789$" -e "^ALLOWED_USERS=$" -e "^PROJECTS_ROOT=$" "$CONFIG_ENV" || true)
+    _CFG_FILES=("$CONFIG_ENV")
+    if [ -f "${CONFIG_ENV%/*}/secrets.env" ]; then
+        _CFG_FILES+=("${CONFIG_ENV%/*}/secrets.env")
+    fi
+    UNSET=$(grep -E -e "^API_ID=CHANGE_ME$" -e "^API_HASH=CHANGE_ME$" -e "^API_ID=0$" -e "^PHONE=\+7XXXXXXXXXX$" -e "^ALLOWED_USERS=123456789$" -e "^ALLOWED_USERS=$" -e "^PROJECTS_ROOT=$" "${_CFG_FILES[@]}" || true)
     if [ -n "$UNSET" ]; then
         echo "$(lib_msg run.sh.cfg_placeholders)"
         echo "   $UNSET"
