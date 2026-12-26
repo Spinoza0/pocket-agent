@@ -31,7 +31,7 @@ from .attach import (
     _sniff_image_ext,
     _textual_attach_prompt,
 )
-from .reply import _reply, _send_attachment, _send_split, _send_with_retry, is_bot_message, set_active_cwd
+from .reply import _reply, _send_attachment, _send_split, _send_with_retry, is_bot_message, mark_seen, set_active_cwd
 from .runner import extract_file_markers
 from .sandbox import _is_sandbox_message, _strip_sandbox_prefix
 from .status import _is_model_unavailable, _is_run_error, _report_run_error
@@ -127,6 +127,11 @@ async def on_all_message(client, message: Message):
     # the result, status) from the owner's genuine requests — only those get
     # ignored, so the bot never loops and the owner's replies are processed.
     if is_bot_message(message):
+        return
+
+    # Telegram may redeliver the same update after a reconnect — processing it
+    # twice would mean two agent runs and two answers. Skip the duplicate.
+    if mark_seen(message):
         return
 
     user_id = _author(message)
