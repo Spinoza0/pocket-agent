@@ -16,7 +16,7 @@ from pocket_agent import handlers  # noqa: E402
 def _msg(text=None, caption=None, photo=None, video=None, video_note=None,
          audio=None, voice=None, document=None, animation=None, sticker=None,
          poll=None, location=None, venue=None, contact=None, chat_id=99,
-         outgoing=False, reply_to_message_id=None):
+         outgoing=False, reply_to_message_id=None, forward_origin=None):
     m = SimpleNamespace(
         text=text, caption=caption,
         photo=photo, video=video, video_note=video_note, audio=audio, voice=voice,
@@ -25,6 +25,7 @@ def _msg(text=None, caption=None, photo=None, video=None, video_note=None,
         chat=SimpleNamespace(id=chat_id),
         from_user=SimpleNamespace(id=1),
         outgoing=outgoing, reply_to_message_id=reply_to_message_id,
+        forward_origin=forward_origin,
     )
     return m
 
@@ -71,6 +72,19 @@ class TestOnAllMessageRouting(unittest.TestCase):
     def test_sandbox_mention_denied_user_ignored(self):
         mocks = self._run(_msg(text="@leg"), sandbox_msg=True, allowed_user=False)
         mocks["on_sandbox"].assert_not_called()
+
+    def test_sandbox_forward_ignored(self):
+        # A forwarded copy keeps the original text ("@leg ...") — the sandbox
+        # must not treat it as a fresh request.
+        mocks = self._run(_msg(text="@leg hi", forward_origin=SimpleNamespace()),
+                          sandbox_msg=True)
+        mocks["on_sandbox"].assert_not_called()
+
+    def test_regular_forward_still_routes_to_chat(self):
+        # The sandbox skip must not leak into normal mode: a forwarded plain
+        # message is still a request for the agent.
+        self._run(_msg(text="hi", forward_origin=SimpleNamespace()),
+                  sandbox_msg=False, routed=["on_chat"])
 
     def test_photo_routes(self):
         self._run(_msg(photo=SimpleNamespace()), routed=["on_photo"])
