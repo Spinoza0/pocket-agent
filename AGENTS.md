@@ -11,11 +11,20 @@ commit messages, and documentation in **English**. User-facing strings are not
 hardcoded in English — they are pulled from the locale files (see the bilingual
 note below).
 
-**GitHub issues are always written in English**, even when the reported problem
-is described in another language (e.g. non-English). If an issue is created from a
-non-English report, translate the problem description to English. No non-English
-text (including quoted snippets of bot output) should remain in an issue body —
-replace those snippets with English equivalents.
+**Everything published on GitHub is in English** — issues, pull-request titles
+and bodies, GitHub Release notes, and tags — even when the source material is
+in another language: translate it, leave no Cyrillic behind. When a non-English
+string IS the subject (e.g. a section title of the Russian README), describe it
+in English instead of quoting it ("the new secrets.env section", not the
+Cyrillic title). A literal value that must stay verbatim (a locale value, a bot
+message) belongs in a code span, never as running text.
+
+Verify before publishing — both commands must print NOTHING:
+
+```bash
+gh release view <tag> -R Spinoza0/pocket-agent --json title,body -q '.title + .body' | grep -P "\p{Cyrillic}"
+gh pr view <n> -R Spinoza0/pocket-agent --json title,body -q '.title + .body' | grep -P "\p{Cyrillic}"
+```
 
 Commit messages are **concise, one-line subjects** (a short imperative summary,
 no long body or multi-paragraph notes). Don't reference internal backup branches
