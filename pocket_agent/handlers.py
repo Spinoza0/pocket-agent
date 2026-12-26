@@ -231,8 +231,8 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
         # silent: if there's no attachments folder — go on silently to the agent.
         await _clear_attach(message, project_root, sandbox=sandbox, root=str(root), silent=True)
 
-    # We don't pass session_id — _run_and_reply finds the latest session of the
-    # directory itself and does --resume, or starts a new one.
+    # We don't pass session_id — _run_and_reply resumes the chat's own stored
+    # session (UserState.chat_sessions), or starts a new one.
     _start_bg(_run_and_reply(client, message, st, text, [], cwd=project_root))
 
 

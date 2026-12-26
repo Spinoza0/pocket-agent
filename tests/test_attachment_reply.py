@@ -80,25 +80,25 @@ class TestSendAttachment(unittest.TestCase):
         client = mock.AsyncMock()
         path = Path("/tmp/a.png")
         self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
-        client.send_photo.assert_awaited_once_with(123, str(path))
+        client.send_photo.assert_awaited_once_with(123, str(path), caption="🤖")
 
     def test_video_method(self):
         client = mock.AsyncMock()
         path = Path("/tmp/a.mp4")
         self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
-        client.send_video.assert_awaited_once_with(123, str(path))
+        client.send_video.assert_awaited_once_with(123, str(path), caption="🤖")
 
     def test_audio_method(self):
         client = mock.AsyncMock()
         path = Path("/tmp/a.mp3")
         self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
-        client.send_audio.assert_awaited_once_with(123, str(path))
+        client.send_audio.assert_awaited_once_with(123, str(path), caption="🤖")
 
     def test_voice_method(self):
         client = mock.AsyncMock()
         path = Path("/tmp/a.ogg")
         self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
-        client.send_voice.assert_awaited_once_with(123, str(path))
+        client.send_voice.assert_awaited_once_with(123, str(path), caption="🤖")
         client.send_audio.assert_not_awaited()
         client.send_document.assert_not_awaited()
 
@@ -106,7 +106,7 @@ class TestSendAttachment(unittest.TestCase):
         client = mock.AsyncMock()
         path = Path("/tmp/a.pdf")
         self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
-        client.send_document.assert_awaited_once_with(123, str(path))
+        client.send_document.assert_awaited_once_with(123, str(path), caption="🤖")
 
     def test_failure_returns_error_string(self):
         # When every retry fails _run_with_retry returns None -> an error string.
