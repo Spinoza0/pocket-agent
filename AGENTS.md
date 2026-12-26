@@ -353,6 +353,8 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   NOT a user-facing string. It is merged (along with `AGENT_SYSTEM_PROMPT` and the
   gender hint) into a single system prompt in `backends._system_prompt`, and
   does **not** live in `locale/` (no `en`/`ru` keys) — it stays one default. The
+  built-in also carries the answer-style rule (minimal narration between tool
+  calls, short final answer); a custom value replaces both rules. The
   claude backend sends it as ONE `--append-system-prompt` (the CLI keeps only the
   LAST such flag and drops earlier ones, so several separate flags would silently
   lose every prompt but the final); the opencode backend has no system-prompt
