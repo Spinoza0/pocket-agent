@@ -26,6 +26,9 @@ gh release view <tag> -R Spinoza0/pocket-agent --json title,body -q '.title + .b
 gh pr view <n> -R Spinoza0/pocket-agent --json title,body -q '.title + .body' | grep -P "\p{Cyrillic}"
 ```
 
+Pass multi-line bodies through `--body-file` / `--notes-file` — inline strings
+can end up storing literal `\n` sequences instead of real newlines.
+
 Commit messages are **concise, one-line subjects** (a short imperative summary,
 no long body or multi-paragraph notes). Don't reference internal backup branches
 or temporary helper branches in a commit message.
