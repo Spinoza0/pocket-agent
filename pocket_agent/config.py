@@ -133,6 +133,16 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def _path_env(name: str, default: str) -> Path:
+    """Resolve a path setting; an EMPTY value falls back to the default.
+
+    os.getenv alone is not enough: a KEY= line with an empty value (what the
+    setup writes for optional settings) returns "" — not the default — and
+    Path("").resolve() would silently become the current working directory.
+    """
+    return Path((os.getenv(name) or "").strip() or default).resolve()
+
+
 # List of telegram user_id (int) allowed to write to the bot.
 # If empty — the bot answers nobody (safe).
 ALLOWED_USERS = _parse_ids(os.getenv("ALLOWED_USERS", ""))
@@ -232,9 +242,7 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
 
 # The root within which the bot may create/switch projects.
 # We don't let the bot work with arbitrary paths — a sandbox.
-PROJECTS_ROOT: Path = Path(
-    os.getenv("PROJECTS_ROOT", str(Path.home() / "projects"))
-).resolve()
+PROJECTS_ROOT: Path = _path_env("PROJECTS_ROOT", str(Path.home() / "projects"))
 
 # Default directory for a new chat if the user hasn't switched a project
 DEFAULT_PROJECT: str = os.getenv("DEFAULT_PROJECT", "")
@@ -304,9 +312,7 @@ KEEP_AWAKE_COMMAND: str = os.getenv("KEEP_AWAKE_COMMAND", "caffeinate -i -m").st
 # @helpbot messages (a sandbox launch "in any chat" by mention). If NOT set — a
 # sandbox is created and used in the home directory:
 #   ~/.pocket-agent/sandbox
-SANDBOX_ROOT: Path = Path(
-    os.getenv("SANDBOX_ROOT", str(Path.home() / ".pocket-agent" / "sandbox"))
-).resolve()
+SANDBOX_ROOT: Path = _path_env("SANDBOX_ROOT", str(Path.home() / ".pocket-agent" / "sandbox"))
 
 # SANDBOX_COMMAND — the trigger string to launch the sandbox "in any chat".
 # A message must start with this string (after lstrip), then a space + command/text.
