@@ -6,6 +6,7 @@ Only pure functions over files and attachment objects. The attachment handlers
 
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 from . import config, i18n
@@ -127,6 +128,80 @@ def _fmt_bytes(n: int) -> str:
             val = n / div
             return f"{val:.1f} {i18n.t(unit_key)}"
     return f"{n} {i18n.t('uni.B')}"
+
+
+# --- Background attachment cleanup (ATTACH_MAX_AGE_HOURS) -------------------
+# Delete files in .pocket_agent_attach older than a threshold, by age (mtime).
+# Pure filesystem logic — no Telegram, no agent. The async loop that drives it
+# lives in client.py (_attach_sweep_loop); these functions do the actual work.
+
+def collect_expired_files(attach_dir: Path, cutoff_ts: float) -> list[Path]:
+    """Files under attach_dir whose mtime is older than cutoff_ts (epoch seconds).
+
+    Recursive (rglob), so nested result files are covered too. A missing/!dir
+    yields an empty list. Only reads stat() — never modifies.
+    """
+    expired: list[Path] = []
+    if not attach_dir.is_dir():
+        return expired
+    for p in attach_dir.rglob("*"):
+        if p.is_file():
+            try:
+                if p.stat().st_mtime < cutoff_ts:
+                    expired.append(p)
+            except OSError:
+                pass
+    return expired
+
+
+def _sweep_root(root: Path, cutoff_ts: float, mode: str) -> tuple[int, int]:
+    """Clean expired attachments of every project directly under root.
+
+    For each subdirectory holding a .pocket_agent_attach: delete its expired
+    files (per mode), then remove the folder itself if it became empty. Returns
+    (files_deleted, bytes_freed). Never touches anything but .pocket_agent_attach.
+    """
+    count = 0
+    size = 0
+    if not root.is_dir():
+        return count, size
+    for proj in sorted(root.iterdir()):
+        attach_dir = proj / ".pocket_agent_attach"
+        if not attach_dir.is_dir():
+            continue
+        expired = collect_expired_files(attach_dir, cutoff_ts)
+        if not expired:
+            continue
+        for f in expired:
+            try:
+                size += f.stat().st_size
+            except OSError:
+                pass
+            _delete_path(f, mode)
+        count += len(expired)
+        # Leave no trace: drop the folder once it holds nothing.
+        try:
+            if not any(attach_dir.iterdir()):
+                _delete_path(attach_dir, mode)
+        except OSError:
+            pass
+    return count, size
+
+
+def sweep_old_attachments(roots, max_age_hours: int, mode: str) -> tuple[int, int]:
+    """Delete attachments older than max_age_hours across every given root.
+
+    roots — iterable of project roots (PROJECTS_ROOT, SANDBOX_ROOT). Returns
+    (total_files_deleted, total_bytes_freed). mode: 'permanent' | 'trash'.
+    """
+    cutoff_ts = time.time() - max_age_hours * 3600
+    total_count = 0
+    total_size = 0
+    for root in roots:
+        c, s = _sweep_root(Path(root), cutoff_ts, mode)
+        total_count += c
+        total_size += s
+    return total_count, total_size
 
 
 def _has_any_attach(message) -> bool:
