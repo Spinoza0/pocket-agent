@@ -116,7 +116,7 @@ not copy the PROXY/secret value into chat, messages, or documentation.
   `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
   `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
   `i18n`, `migrations`, `reply_context`, `version`, `__main__`)
-- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (background service control: start/stop/restart/status/logs) — all use the
+- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (systemd user service: install/uninstall + start/stop/restart/status/logs delegates) — all use the
   shared bash module `lib/env.sh` (Python choice + venv + dependencies + locale).
 - Launch: `pocket-agent`; setup: `pocket-agent-setup`; service: `pocket-agent-service`
 - Config example: `config.env.example`, `secrets.env.example` (fakes only!)
@@ -393,7 +393,7 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   created in `main()` after the bot is up, cancelled in the `finally`) runs the sweep
   at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours. The file I/O runs in a
   thread (`asyncio.to_thread`) so the event loop is never blocked. Silent except for
-  `bot.log`. Disabled when `ATTACH_MAX_AGE_HOURS <= 0`.
+  the service log (journald). Disabled when `ATTACH_MAX_AGE_HOURS <= 0`.
 - The actual work is in `attach.py` (pure filesystem logic, unit-tested by
   `tests/test_attach_sweep.py`): `collect_expired_files` (selects files with
   `st_mtime` older than the cutoff), `_sweep_root` / `sweep_old_attachments` (scan
@@ -423,6 +423,20 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   config value) — a guard, not a setting.
 - The quote block is data for the agent; the `reply.context_header` key is
   localized, the type names come from `attach._attach_type_name`.
+
+### Service model — systemd user unit
+
+- `pocket-agent-service` generates `~/.config/systemd/user/pocket-agent.service`
+  at install time (stable launcher path resolved via `command -v`, explicit PATH
+  including the launcher's bin dir so the agent command resolves — systemd user
+  services see a minimal PATH, `LANG` baked from the install shell). The unit is
+  generated, nothing unit-related is committed.
+- Logs go to journald (`journalctl --user -u pocket-agent`). There is NO
+  `bot.log`/pid file anymore — the nohup+pidfile machinery is gone; `logs` is a
+  journalctl delegate. `ExecStart` points at the stable bin symlink, so
+  `brew upgrade` + `pocket-agent-service restart` applies the new version.
+- Extra bot arguments are NOT passed through anymore — edit `ExecStart` in the
+  unit file and restart.
 
 ## Language of user-facing strings (bilingual)
 

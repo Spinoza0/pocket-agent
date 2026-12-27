@@ -160,19 +160,20 @@ pocket-agent    # запуск бота (из PATH, после brew install — 
 
 ### Работа как сервис
 
-`pocket-agent-service` запускает бота отвязанно от терминала и управляет им через pid-файл и лог (`~/.pocket-agent/pocket-agent.pid`, `~/.pocket-agent/bot.log`):
+`pocket-agent-service` ставит бота как systemd-**пользовательский** сервис: вывод бота идёт в journald (система сама ротирует и ограничивает журнал — растущего файла лога больше нет), сервис перезапускается после падения и стартует при загрузке:
 
 ```bash
-pocket-agent-service start      # проверки, запуск в фоне, ожидание пока бот поднимется (первый запуск после обновления ставит зависимости — несколько минут)
-pocket-agent-service status     # запущен ли (pid; либо «запущен снаружи»)
-pocket-agent-service logs       # tail -f лога бота
-pocket-agent-service stop       # остановка (TERM, затем KILL через 15 с)
-pocket-agent-service restart    # stop + start — применяет новую версию после brew upgrade
+pocket-agent-service install      # проверки, запись ~/.config/systemd/user/pocket-agent.service, enable + запуск
+pocket-agent-service status       # systemctl --user status
+pocket-agent-service logs         # journalctl --user -u pocket-agent -f
+pocket-agent-service stop         # остановка
+pocket-agent-service restart      # stop + start — применяет новую версию после brew upgrade
+pocket-agent-service uninstall    # остановка, выключение и удаление юнита
 ```
 
-Перед `start` проверяет и сообщает о проблеме БЕЗ запуска, если: нет `config.env` (запустите `pocket-agent-setup`); `AGENT_COMMAND` пуст или не найден в `PATH` (агент не настроен); отсутствует файл сессии Telegram — бот ещё не авторизован (один раз запустите `pocket-agent` в терминале и введите код подтверждения — фоновый сервис не может ответить на запрос входа). Дополнительные аргументы передаются боту (`pocket-agent-service start --log=info`).
+Перед `install` идут те же проверки, и о проблеме сообщается БЕЗ установки, если: нет `config.env` (запустите `pocket-agent-setup`); `AGENT_COMMAND` пуст или не найден в `PATH` (агент не настроен); отсутствует файл сессии Telegram — бот ещё не авторизован (один раз запустите `pocket-agent` в терминале и введите код подтверждения — фоновый сервис не может ответить на запрос входа). Если бот уже запущен вне сервиса, `install` сначала останавливает его (второй экземпляр иначе был бы отклонён).
 
-Если бот уже запущен вне сервиса, `start` подхватывает его (записывает pid) вместо срабатывания single-instance проверки; `stop` останавливает и его. Сервис переживает закрытие терминала; при загрузке системы сам не стартует и не перезапускается после падения — для этого используйте systemd или cron `@reboot`.
+Юнит указывает на стабильный ланчер `pocket-agent`, поэтому `brew upgrade` + `pocket-agent-service restart` применяет новую версию. Чтобы передать боту дополнительные аргументы (например, `--log=info`), допишите их в `ExecStart` юнита и выполните restart. Для старта при загрузке один раз включите user-lingering: `sudo loginctl enable-linger $USER`.
 
 **Логирование** включается флагом `--log[=level]` при запуске (по умолчанию выключено; без значения — только ошибки):
 
