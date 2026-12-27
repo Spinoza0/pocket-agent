@@ -1,27 +1,28 @@
 #!/bin/bash
 # ================================================================
-# pocket-agent-service — run the bot as a background service.
+# pocket-agent-service — run the bot as a systemd user service.
 #
 # What it does:
-#   start            preflight checks, then run the bot detached
-#                    (nohup; pid file + log in ~/.pocket-agent)
-#   stop             stop the running bot (TERM, then KILL)
-#   restart          stop + start (applies a new version)
-#   status           is the bot running?
-#   logs             show the bot's log (tail -f)
+#   install          preflight checks, write the unit file
+#                    (~/.config/systemd/user/pocket-agent.service),
+#                    enable it and (re)start it
+#   uninstall        stop, disable and remove the unit
+#   start|stop|restart   delegate to systemctl --user
+#   status           systemctl --user status
+#   logs             journalctl --user -u pocket-agent -f
 #
-# Preflight (before start) refuses to launch and reports the problem when:
+# The unit points at the stable `pocket-agent` launcher, so a brew
+# upgrade + `restart` applies the new version. The bot's output goes to
+# journald (the system rotates and caps it); there is no log file.
+#
+# Preflight (before install) refuses and reports the problem when:
 #   - config.env is missing (run pocket-agent-setup);
 #   - AGENT_COMMAND is empty or not found on PATH (the agent is not set up);
 #   - the Telegram session file is missing (not authorized — run pocket-agent
 #     in a terminal once and enter the confirmation code).
-# The launcher itself still checks the config placeholders (ALLOWED_USERS etc.);
-# if it refuses, the service shows the last log lines.
-#
-# Extra arguments of `start`/`restart` are passed to the bot (e.g. --log=info).
 #
 # Usage:
-#   pocket-agent-service start|stop|restart|status|logs [args...]
+#   pocket-agent-service install|uninstall|start|stop|restart|status|logs
 # ================================================================
 set -euo pipefail
 
@@ -29,14 +30,11 @@ DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 source "$DIR/lib/env.sh"
 
 RUN_DIR="${HOME}/.pocket-agent"
-PID_FILE="$RUN_DIR/pocket-agent.pid"
-LOG_FILE="$RUN_DIR/bot.log"
 SESSION_FILE="$RUN_DIR/${SESSION_NAME:-pocket-agent}.session"
 
-_pid_alive() { kill -0 "$1" 2>/dev/null; }
-
-# PIDs of genuine bot processes anywhere on the system (python -m pocket_agent).
-_bot_pids() { pgrep -f -- "-m pocket_agent" 2>/dev/null || true; }
+UNIT="pocket-agent.service"
+UNIT_DIR="$HOME/.config/systemd/user"
+UNIT_PATH="$UNIT_DIR/$UNIT"
 
 _preflight() {
     # 1. config.env — in one of the two places (same lookup as the launcher).
@@ -72,136 +70,97 @@ _preflight() {
     return 0
 }
 
-cmd_start() {
-    mkdir -p "$RUN_DIR"
-
-    # A managed instance is already up — nothing to do.
-    if [ -f "$PID_FILE" ]; then
-        local pid
-        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-        if [ -n "$pid" ] && _pid_alive "$pid"; then
-            echo "$(lib_msg service.already_running)" | sed "s|{pid}|$pid|"
-            return 0
-        fi
-        rm -f "$PID_FILE"
-    fi
-
+cmd_install() {
     _preflight || exit 1
 
-    # A bot running outside the service (terminal/nohup) — adopt it: a second
-    # instance would be refused by the bot's single-instance check anyway.
+    # A bot started outside the unit would trip the single-instance check —
+    # stop it first (TERM, then KILL after 15 s).
     local ext
-    ext="$(_bot_pids | head -1 || true)"
+    ext="$(pgrep -f -- "-m pocket_agent" 2>/dev/null | head -1 || true)"
     if [ -n "$ext" ]; then
-        echo "$ext" > "$PID_FILE"
-        echo "$(lib_msg service.adopted)" | sed "s|{pid}|$ext|"
-        return 0
+        echo "$(lib_msg service.stopping_external)" | sed "s|{pid}|$ext|"
+        kill "$ext" 2>/dev/null || true
+        local i
+        for i in {1..15}; do
+            kill -0 "$ext" 2>/dev/null || break
+            sleep 1
+        done
+        if kill -0 "$ext" 2>/dev/null; then
+            kill -9 "$ext" 2>/dev/null || true
+            sleep 1
+        fi
     fi
 
-    # The launcher exec()s the bot, so $! is the bot's own pid.
-    local log_offset
-    log_offset="$(stat -c %s "$LOG_FILE" 2>/dev/null || echo 0)"
-    nohup "$DIR/pocket-agent" "$@" >>"$LOG_FILE" 2>&1 </dev/null &
-    local newpid=$!
-
-    echo "$(lib_msg service.initializing)" | sed "s|{log}|$LOG_FILE|"
-    sleep 3
-    if ! _pid_alive "$newpid"; then
-        echo "$(lib_msg service.start_failed)"
-        tail -5 "$LOG_FILE" 2>/dev/null || true
-        rm -f "$PID_FILE"
+    # The stable launcher path: the bin symlink survives brew upgrades.
+    # Fall back to a source checkout's own launcher.
+    local launcher bin_dir sbin_dir
+    launcher="$(command -v pocket-agent 2>/dev/null || true)"
+    [ -n "$launcher" ] || launcher="$DIR/pocket-agent"
+    if [ ! -x "$launcher" ]; then
+        echo "$(lib_msg service.no_launcher)" | sed "s|{file}|$DIR/pocket-agent|"
         exit 1
     fi
-    echo "$newpid" > "$PID_FILE"
+    bin_dir="$(dirname "$launcher")"
+    sbin_dir="$(dirname "$bin_dir")/sbin"
 
-    # Wait for the bot to come UP: it prints client.running (en/ru) right
-    # before idle(), i.e. when it is connected and waiting for messages. Only
-    # the NEW log content counts (log_offset) — old runs also contain the line.
-    # On timeout the process stays alive (slow install) — report that and let
-    # the log tell the rest.
-    local i
-    for i in $(seq 1 600); do
-        if ! _pid_alive "$newpid"; then
-            echo "$(lib_msg service.start_failed)"
-            tail -5 "$LOG_FILE" 2>/dev/null || true
-            rm -f "$PID_FILE"
-            exit 1
-        fi
-        if tail -c +"$((log_offset + 1))" "$LOG_FILE" 2>/dev/null \
-                | grep -qE "Waiting for Telegram messages|Жду сообщения в Telegram"; then
-            echo "$(lib_msg service.bot_up)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
-            return 0
-        fi
-        sleep 1
-    done
-    echo "$(lib_msg service.still_initializing)" | sed "s|{pid}|$newpid|; s|{log}|$LOG_FILE|"
+    # The agent command must resolve from the service's environment, so the
+    # unit gets an explicit PATH (systemd user services see a minimal one).
+    mkdir -p "$UNIT_DIR"
+    local lang_line=""
+    [ -n "${LANG:-}" ] && lang_line="Environment=LANG=$LANG"
+    cat >"$UNIT_PATH" <<EOF
+[Unit]
+Description=Pocket Agent Telegram bot
+Documentation=https://github.com/Spinoza0/pocket-agent
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=600
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=%h
+Environment=PATH=$bin_dir:$sbin_dir:%h/.local/bin:%h/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+$lang_line
+ExecStart=$launcher
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target
+EOF
+
+    systemctl --user daemon-reload
+    systemctl --user enable "$UNIT"
+    systemctl --user restart "$UNIT"
+
+    echo "$(lib_msg service.installed)" | sed "s|{name}|$(basename "$0")|"
+    if command -v loginctl >/dev/null 2>&1 \
+            && ! loginctl show-user "$(id -un)" -p Linger --value 2>/dev/null | grep -qx yes; then
+        echo "   $(lib_msg service.linger_hint)" | sed "s|{user}|$(id -un)|"
+    fi
 }
 
-cmd_stop() {
-    local pid="" ext="" all=""
-    [ -f "$PID_FILE" ] && pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-    rm -f "$PID_FILE"
-    ext="$(_bot_pids | tr '\n' ' ' || true)"
-    all="$(printf '%s %s\n' "$pid" "$ext" | tr ' ' '\n' | sed '/^$/d' | sort -un | tr '\n' ' ')"
-
-    if [ -z "${all// /}" ]; then
-        echo "$(lib_msg service.not_running)"
+cmd_uninstall() {
+    if [ ! -f "$UNIT_PATH" ]; then
+        echo "$(lib_msg service.not_installed)" | sed "s|{unit}|$UNIT_PATH|"
         return 0
     fi
-
-    echo "$(lib_msg service.stopping)" | sed "s|{pids}|${all% }|"
-    # shellcheck disable=SC2086  # deliberate word-split of the pid list
-    kill $all 2>/dev/null || true
-
-    local i p alive
-    for i in {1..15}; do
-        alive=""
-        for p in $all; do _pid_alive "$p" && alive="$alive $p"; done
-        [ -z "${alive// /}" ] && break
-        sleep 1
-    done
-    if [ -n "${alive// /}" ]; then
-        echo "$(lib_msg service.force_killing)" | sed "s|{pids}|${alive# }|"
-        # shellcheck disable=SC2086
-        kill -9 $alive 2>/dev/null || true
-        sleep 1
-    fi
-    echo "$(lib_msg service.stopped)"
-}
-
-cmd_status() {
-    if [ -f "$PID_FILE" ]; then
-        local pid
-        pid="$(cat "$PID_FILE" 2>/dev/null || true)"
-        if [ -n "$pid" ] && _pid_alive "$pid"; then
-            echo "$(lib_msg service.running)" | sed "s|{pid}|$pid|"
-            return 0
-        fi
-    fi
-    local ext
-    ext="$(_bot_pids | head -1 || true)"
-    if [ -n "$ext" ]; then
-        echo "$(lib_msg service.running_external)" | sed "s|{pid}|$ext|"
-        return 0
-    fi
-    echo "$(lib_msg service.not_running)"
-}
-
-cmd_logs() {
-    if [ ! -f "$LOG_FILE" ]; then
-        echo "$(lib_msg service.no_log)" | sed "s|{log}|$LOG_FILE|"
-        return 0
-    fi
-    tail -n 40 -f "$LOG_FILE"
+    systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+    rm -f "$UNIT_PATH"
+    systemctl --user daemon-reload
+    echo "$(lib_msg service.uninstalled)"
 }
 
 cmd="${1:-}"
 case "$cmd" in
-    start)   shift || true; cmd_start "$@" ;;
-    stop)    cmd_stop ;;
-    restart) shift || true; cmd_stop; cmd_start "$@" ;;
-    status)  cmd_status ;;
-    logs)    cmd_logs ;;
+    install)   cmd_install ;;
+    uninstall) cmd_uninstall ;;
+    start)     systemctl --user start "$UNIT" ;;
+    stop)      systemctl --user stop "$UNIT" ;;
+    restart)   systemctl --user restart "$UNIT" ;;
+    status)    systemctl --user status "$UNIT" ;;
+    logs)      journalctl --user -u "$UNIT" -n 40 -f ;;
     *)
         echo "$(lib_msg service.usage)" | sed "s|{name}|$(basename "$0")|"
         exit 1
