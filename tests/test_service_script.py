@@ -1,9 +1,10 @@
 """Unit tests for the pocket-agent-service bash script (static checks).
 
-The script's runtime behaviour (start/stop/status) is lifecycle code verified
-manually; here we check what a unit test can: the script ships executable and
-every locale key it prints exists in BOTH language files (a missing ru key
-would silently fall back to en in the console).
+The script's runtime behaviour (install/uninstall/delegates) is lifecycle code
+verified manually; here we check what a unit test can: the script ships
+executable, every locale key it prints exists in BOTH language files (a missing
+ru key would silently fall back to en in the console), and the systemd/journald
+delegation it promises is actually there.
 """
 
 import json
@@ -35,23 +36,16 @@ class TestServiceScript(unittest.TestCase):
 
     def test_subcommands_dispatched(self):
         text = SCRIPT.read_text(encoding="utf-8")
-        for sub in ("start", "stop", "restart", "status", "logs"):
+        for sub in ("install", "uninstall", "start", "stop", "restart", "status", "logs"):
             self.assertRegex(text, rf"{sub}\)", f"subcommand {sub!r} not dispatched")
 
-    def test_ready_marker_matches_locale(self):
-        """The start-wait greps the bot's client.running message; if the locale
-        text changes and the grep does not, `start` would wait forever."""
+    def test_delegates_to_systemd_and_journald(self):
+        """The whole redesign: control goes through systemctl --user and the
+        logs through journalctl --user — no nohup/pid-file machinery left."""
         text = SCRIPT.read_text(encoding="utf-8")
-        m = re.search(r'grep -qE "([^"]+)"', text)
-        self.assertIsNotNone(m, "ready-marker grep not found in the script")
-        alternatives = m.group(1).split("|")
-        for lang in ("en", "ru"):
-            table = json.loads((LOCALE_DIR / f"{lang}.json").read_text(encoding="utf-8"))
-            running = table["client.running"]
-            self.assertTrue(
-                any(alt in running for alt in alternatives),
-                f"no grep alternative matches client.running in {lang}.json",
-            )
+        self.assertIn("systemctl --user", text)
+        self.assertIn("journalctl --user", text)
+        self.assertNotIn("nohup", text)
 
 
 if __name__ == "__main__":

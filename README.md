@@ -160,19 +160,20 @@ The command creates `.venv`, installs the dependencies (if absent), checks `conf
 
 ### Running as a service
 
-`pocket-agent-service` runs the bot detached from the terminal and manages it with a pid file and a log (`~/.pocket-agent/pocket-agent.pid`, `~/.pocket-agent/bot.log`):
+`pocket-agent-service` installs the bot as a systemd **user** service: the bot's output goes to journald (the system rotates and caps it automatically — there is no log file to grow), the service restarts after a crash and starts at boot:
 
 ```bash
-pocket-agent-service start      # preflight checks, run in background, wait until the bot is up (first launch after an update installs deps — a few minutes)
-pocket-agent-service status     # running? (pid; or "started outside the service")
-pocket-agent-service logs       # tail -f the bot log
-pocket-agent-service stop       # stop (TERM, then KILL after 15 s)
-pocket-agent-service restart    # stop + start — applies a new version after brew upgrade
+pocket-agent-service install      # preflight checks, write ~/.config/systemd/user/pocket-agent.service, enable + start
+pocket-agent-service status       # systemctl --user status
+pocket-agent-service logs         # journalctl --user -u pocket-agent -f
+pocket-agent-service stop         # stop
+pocket-agent-service restart      # stop + start — applies a new version after brew upgrade
+pocket-agent-service uninstall    # stop, disable and remove the unit
 ```
 
-Before `start` it checks and reports the problem WITHOUT starting when: `config.env` is missing (run `pocket-agent-setup`); `AGENT_COMMAND` is empty or not found on `PATH` (the agent is not set up); or the Telegram session file is missing, i.e. the bot is not authorized yet (run `pocket-agent` in a terminal once and enter the confirmation code — a background service cannot answer the login prompt). Extra arguments pass through to the bot (`pocket-agent-service start --log=info`).
+`install` runs the preflight checks and reports the problem WITHOUT installing when: `config.env` is missing (run `pocket-agent-setup`); `AGENT_COMMAND` is empty or not found on `PATH` (the agent is not set up); or the Telegram session file is missing, i.e. the bot is not authorized yet (run `pocket-agent` in a terminal once and enter the confirmation code — a background service cannot answer the login prompt). If a bot already runs outside the service, `install` stops it first (a second instance would be refused).
 
-If the bot already runs outside the service, `start` adopts it (records its pid) instead of tripping the single-instance check; `stop` stops it too. The service survives closing the terminal; it does not start at boot or restart after a crash — use systemd or cron `@reboot` for that.
+The unit points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), add them to `ExecStart` in the unit file and restart. Starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
 
 **Logging** is enabled by the `--log[=level]` flag at launch (default off; without a value — only errors):
 
