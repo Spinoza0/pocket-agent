@@ -384,6 +384,26 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   the marker are resolved against the working dir and must NOT escape it
   (`handlers._resolve_attachment_path`).
 
+### Background attachment cleanup (age-based)
+
+- `ATTACH_MAX_AGE_HOURS` (config, default `24`, in HOURS; `0`/empty = disabled) —
+  the age threshold. `ATTACH_CLEANUP_MODE` (config, default `trash`, INDEPENDENT of
+  `DELETE_MODE`) — where the sweep deletes: `trash` or `permanent`.
+- `client._attach_sweep_loop` (a background task, same pattern as `_status_loop`,
+  created in `main()` after the bot is up, cancelled in the `finally`) runs the sweep
+  at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours. The file I/O runs in a
+  thread (`asyncio.to_thread`) so the event loop is never blocked. Silent except for
+  `bot.log`. Disabled when `ATTACH_MAX_AGE_HOURS <= 0`.
+- The actual work is in `attach.py` (pure filesystem logic, unit-tested by
+  `tests/test_attach_sweep.py`): `collect_expired_files` (selects files with
+  `st_mtime` older than the cutoff), `_sweep_root` / `sweep_old_attachments` (scan
+  EVERY project under `PROJECTS_ROOT` and `SANDBOX_ROOT` — all users — delete expired
+  files per mode, and remove the `.pocket_agent_attach` folder once it holds nothing).
+  Age is by **mtime** (download/write time), NOT last-accessed — atime is unreliable
+  on Linux (`relatime`/`noatime`), and the bot has no signal for what the agent read.
+  This sweep is separate from `AUTO_DELETE_ATTACH` (delete right after sending to the
+  agent) and from `/clearattach` (manual, uses `DELETE_MODE`).
+
 ### Reply quote context (replies to messages)
 
 - When the user **replies** to a message, `_run_and_reply` walks the quote chain

@@ -113,6 +113,8 @@ Optional:
 
 - `AUTO_DELETE_ATTACH` — whether to auto-delete an attachment after sending it to the agent. `true` — delete, `false` (default) — don't delete, clean only manually: via `/clearattach`, or automatically on `/clear` (see below).
 - `DELETE_MODE` — where to delete: `trash` (system trash — macOS Trash / Linux XDG trash, default) or `permanent` (forever). Works both for `/clearattach` (incl. when auto-called from `/clear`) and for auto-deletion.
+- `ATTACH_MAX_AGE_HOURS` — background cleanup: delete files in `.pocket_agent_attach` older than this many **hours**. The sweep runs at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours, over **every** project under `PROJECTS_ROOT` and `SANDBOX_ROOT` (all users), deleting by file age (mtime). `0` or empty — disabled. Default `24`.
+- `ATTACH_CLEANUP_MODE` — where the background sweep deletes the old attachments: `trash` (default, same as `DELETE_MODE`) or `permanent` (frees disk space at once). **Independent** of `DELETE_MODE` (which governs the manual `/clearattach`).
 - `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600.
 - `RETRY_LIMIT` — how many retries (including the first attempt) are made on a Telegram connection failure, message send, or agent call before giving up. Default `5`.
 - `RETRY_BASE_DELAY` / `RETRY_MAX_DELAY` / `RETRY_MULTIPLIER` — the shared pause scheme between retries: start pause (sec), cap (sec, default 300 = 5 min) and growth multiplier. Pause after the n-th failure — `base * multiplier^(n-1)` up to the cap.

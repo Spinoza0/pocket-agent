@@ -133,6 +133,17 @@ def _env_bool(name: str, default: bool) -> bool:
     return raw in ("1", "true", "yes", "on")
 
 
+def _env_int(name: str, default: int) -> int:
+    """Integer setting; empty/absent/garbage falls back to the default."""
+    raw = os.getenv(name, "").strip()
+    if not raw:
+        return default
+    try:
+        return int(raw)
+    except ValueError:
+        return default
+
+
 def _path_env(name: str, default: str) -> Path:
     """Resolve a path setting; an EMPTY value falls back to the default.
 
@@ -303,6 +314,19 @@ AUTO_DELETE_ATTACH: bool = _env_bool("AUTO_DELETE_ATTACH", False)
 #   trash      — to the system trash (macOS Trash / Linux XDG trash), restorable. Default value.
 #   permanent  — delete forever (no way to restore).
 DELETE_MODE: str = (os.getenv("DELETE_MODE", "trash").strip().lower() or "trash")
+
+# ATTACH_MAX_AGE_HOURS — age threshold (in HOURS) for the background attachment
+#   cleanup. Files in .pocket_agent_attach older than this are deleted by the
+#   sweep loop (which runs at startup and then every ATTACH_MAX_AGE_HOURS/2 hours).
+#   0 or empty — the auto-cleanup is DISABLED. Default 24.
+ATTACH_MAX_AGE_HOURS: int = _env_int("ATTACH_MAX_AGE_HOURS", 24)
+
+# ATTACH_CLEANUP_MODE — where the background sweep deletes the old attachments:
+#   trash      — to the system trash (default, same default as DELETE_MODE).
+#   permanent  — delete forever (frees disk space immediately).
+#   INDEPENDENT of DELETE_MODE (which governs the manual /clearattach). The sweep
+#   scans every project under PROJECTS_ROOT and SANDBOX_ROOT (all users).
+ATTACH_CLEANUP_MODE: str = (os.getenv("ATTACH_CLEANUP_MODE", "trash").strip().lower() or "trash")
 
 # KEEP_AWAKE — keep the laptop awake while the bot runs.
 #   true  — keep the system awake (otherwise the network drops on sleep and the

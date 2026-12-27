@@ -14,6 +14,7 @@ from pyrogram.errors import AuthKeyUnregistered, SessionPasswordNeeded
 from pyrogram.types import PhoneNumberAuthenticationSettings
 
 from . import config, i18n
+from .attach import _fmt_bytes, sweep_old_attachments
 from .log import log_filename, maybe_cleanup_old_logs, parse_no_proxy, parse_log_flag, setup_logging
 from .process import _active_tasks, acquire_single_instance
 from .retry import _retry_backoff_delay
@@ -53,6 +54,37 @@ from .status import (
 
 # Bot events (start/stop, commands, agent launch, errors) — to the log file.
 logger = logging.getLogger("pocket_agent")
+
+
+async def _attach_sweep_loop(stop: asyncio.Event) -> None:
+    """Background: periodically delete attachments older than ATTACH_MAX_AGE_HOURS.
+
+    Runs once at startup, then every ATTACH_MAX_AGE_HOURS/2 hours (tied to the
+    threshold). Scans every project under PROJECTS_ROOT and SANDBOX_ROOT (all
+    users), deleting files by age (mtime) per ATTACH_CLEANUP_MODE. Silent except
+    for the log. Disabled when ATTACH_MAX_AGE_HOURS <= 0. The file I/O runs in a
+    thread (to_thread) so the event loop is never blocked.
+    """
+    max_age = config.ATTACH_MAX_AGE_HOURS
+    if max_age <= 0:
+        return
+    interval = max(1.0, max_age / 2) * 3600  # seconds; never below 1 h
+    mode = config.ATTACH_CLEANUP_MODE
+    roots = [config.PROJECTS_ROOT, config.SANDBOX_ROOT]
+    while True:
+        try:
+            count, size = await asyncio.to_thread(
+                sweep_old_attachments, roots, max_age, mode)
+            if count:
+                logger.info("Attachment sweep: deleted %s file(s), freed %s",
+                            count, _fmt_bytes(size))
+        except Exception as e:  # never let a sweep error kill the bot
+            logger.warning("Attachment sweep failed: %s", e)
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=interval)
+            break  # stop signalled — exit
+        except asyncio.TimeoutError:
+            continue  # interval elapsed — sweep again
 
 
 def _immediate_sigint_exit():
@@ -463,6 +495,9 @@ async def main():
     ui_log(i18n.t("client.running"))
     ui_log(i18n.t("client.stop_hint"))
 
+    # Background attachment cleanup (no-op when ATTACH_MAX_AGE_HOURS <= 0).
+    sweep_task = asyncio.create_task(_attach_sweep_loop(stop_status))
+
     # idle() — keep the process alive until SIGINT/SIGTERM.
     try:
         await pyrogram.idle()
@@ -470,6 +505,7 @@ async def main():
         # Stop the status loop and exit cleanly.
         stop_status.set()
         status_task.cancel()
+        sweep_task.cancel()
         # Newline after the last status block — otherwise the next output
         # (traceback, shell prompt) would stick to the last block line.
         if ui_active():
