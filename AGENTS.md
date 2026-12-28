@@ -362,6 +362,21 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   selected via `/switch <name>` / `/new <name>` in Telegram.
 - `WORKSPACE_DIR` in `config.env` is **not used** in the code — don't waste time on it.
 
+### Sandbox trigger matching
+
+- `sandbox._is_sandbox_message` requires a boundary character after the
+  `SANDBOX_COMMAND` trigger: anything from `config.SANDBOX_TRIGGER_SEPARATORS`
+  (default: whitespace plus `,;:!?—–.` — punctuation naturally typed after a
+  mention, e.g. `@leg, ...`). `_strip_sandbox_prefix` strips the same set, so
+  the agent gets a clean tail (`@leg, текст` → `текст`).
+- Both functions read the separator set from `config` at CALL time (unlike the
+  module-cached `SANDBOX_PREFIX`, which `commands.py` refreshes on live
+  `/config`). `SANDBOX_TRIGGER_SEPARATORS` is NOT in `EDITABLE_CONFIG_KEYS` —
+  it changes only via config.env + restart.
+- A custom value replaces the default set entirely (a user who sets
+  `SANDBOX_TRIGGER_SEPARATORS=,:` loses the space trigger — document it, don't
+  merge sets).
+
 ### Attachments in replies (marker prompt)
 
 - `ATTACHMENT_SYSTEM_PROMPT` (config) is a **technical instruction for the model**,
