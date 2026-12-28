@@ -67,16 +67,16 @@ class TestOnAllMessageRouting(unittest.TestCase):
             m.assert_not_called()
 
     def test_sandbox_mention_routes_to_on_sandbox(self):
-        self._run(_msg(text="@leg"), sandbox_msg=True, routed=["on_sandbox"])
+        self._run(_msg(text="@helpbot"), sandbox_msg=True, routed=["on_sandbox"])
 
     def test_sandbox_mention_denied_user_ignored(self):
-        mocks = self._run(_msg(text="@leg"), sandbox_msg=True, allowed_user=False)
+        mocks = self._run(_msg(text="@helpbot"), sandbox_msg=True, allowed_user=False)
         mocks["on_sandbox"].assert_not_called()
 
     def test_sandbox_forward_ignored(self):
-        # A forwarded copy keeps the original text ("@leg ...") — the sandbox
+        # A forwarded copy keeps the original text ("@helpbot ...") — the sandbox
         # must not treat it as a fresh request.
-        mocks = self._run(_msg(text="@leg hi", forward_origin=SimpleNamespace()),
+        mocks = self._run(_msg(text="@helpbot hi", forward_origin=SimpleNamespace()),
                           sandbox_msg=True)
         mocks["on_sandbox"].assert_not_called()
 

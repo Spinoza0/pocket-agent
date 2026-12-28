@@ -1,7 +1,7 @@
 """Tests for processing a sandbox command with no text but a replied message.
 
 Replying to a message (e.g. a voice note) and sending just the sandbox trigger
-("@leg") carries content via the reply context — the bot must process it, not
+("@helpbot") carries content via the reply context — the bot must process it, not
 ignore it as an empty message.
 """
 
@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, patch, MagicMock  # noqa: F401
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from pocket_agent import handlers  # noqa: E402
+from pocket_agent import handlers, sandbox  # noqa: E402
 
 
 def _msg(text=None, caption=None, reply_to=None, from_user=None, mid=1, **attrs):
@@ -48,6 +48,11 @@ class TestSandboxEmptyReply(unittest.TestCase):
         self._st = self._store.start()
         self._st.get.return_value = _st()
         self.addCleanup(self._store.stop)
+        # Pin the trigger: the tests must not depend on the real config.env
+        # (SANDBOX_COMMAND differs per installation).
+        prefix = patch.object(sandbox, "SANDBOX_PREFIX", "@helpbot")
+        prefix.start()
+        self.addCleanup(prefix.stop)
 
     def test_on_chat_empty_text_with_reply_not_crash(self):
         """on_chat with an empty text must not IndexError on the /clear check."""
@@ -59,18 +64,18 @@ class TestSandboxEmptyReply(unittest.TestCase):
         self.assertEqual(len(started), 1)
 
     def test_on_sandbox_empty_rest_with_reply_forwards_to_on_chat(self):
-        """"@leg" (empty rest) replying to a message must be sent to on_chat, not ignored."""
-        message = _msg(text="@leg", reply_to=_msg(text="voice/caption content"))
+        """"@helpbot" (empty rest) replying to a message must be sent to on_chat, not ignored."""
+        message = _msg(text="@helpbot", reply_to=_msg(text="voice/caption content"))
         on_chat = AsyncMock(return_value=None)
         with patch.object(handlers, "on_chat", on_chat), \
              patch.object(handlers, "_has_any_attach", return_value=False):
             asyncio.run(handlers.on_sandbox(SimpleNamespace(), message))
             on_chat.assert_called_once()
-            self.assertEqual(on_chat.call_args.args[1].text, "@leg")
+            self.assertEqual(on_chat.call_args.args[1].text, "@helpbot")
 
     def test_on_sandbox_empty_rest_no_reply_ignored(self):
-        """"@leg" alone with nothing to reply to is ignored (no on_chat call)."""
-        message = _msg(text="@leg")
+        """"@helpbot" alone with nothing to reply to is ignored (no on_chat call)."""
+        message = _msg(text="@helpbot")
         on_chat = AsyncMock(return_value=None)
         with patch.object(handlers, "on_chat", on_chat), \
              patch.object(handlers, "_has_any_attach", return_value=False):

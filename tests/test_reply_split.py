@@ -10,7 +10,7 @@ from pocket_agent.reply import _split_text, _mask_cwd
 class TestMaskCwd(unittest.TestCase):
     """_mask_cwd hides the working-dir prefix, keeping paths relative to it."""
 
-    CWD = "/Users/ivan/StudioProjects/wb/test"
+    CWD = "/Users/username/StudioProjects/wb/test"
     PROJ = "test"
 
     def test_file_path_hidden_to_relative(self):
@@ -50,8 +50,8 @@ class TestMaskCwd(unittest.TestCase):
         )
 
     def test_other_roots_untouched(self):
-        out = _mask_cwd("root is /Users/ivan/.pocket-agent/sandbox", self.CWD)
-        self.assertIn("/Users/ivan/.pocket-agent/sandbox", out)
+        out = _mask_cwd("root is /Users/username/.pocket-agent/sandbox", self.CWD)
+        self.assertIn("/Users/username/.pocket-agent/sandbox", out)
 
     def test_no_match_passthrough(self):
         text = "no path here"
