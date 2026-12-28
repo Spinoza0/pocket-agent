@@ -422,7 +422,18 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   `QUOTE_TEXT_MAX_LEN` truncates long quoted text. Both are code constants (no
   config value) — a guard, not a setting.
 - The quote block is data for the agent; the `reply.context_header` key is
-  localized, the type names come from `attach._attach_type_name`.
+  localized, the type names come from `attach._attach_type_name`, the author
+  prefix comes from `reply.quoted_author`.
+- **Author identification**: `client.main()` fetches the bot's own account via
+  `app.get_me()` after a successful connect and stores it in `access.OWNER_ID`.
+  `access.author_label(message)` renders "name, @username, id=<id>" plus an
+  `OWNER` tag (locale key `prompt.owner_tag`) when the author is the owner.
+  Every agent prompt gets a one-line `[<prompt.author_header>: <label>]` block
+  (`handlers._author_block` via `_with_author_block`; skipped for `/clear`,
+  which is matched exactly downstream), and each quoted line carries its
+  author the same way. Purpose: owner-only rules in `AGENT_SYSTEM_PROMPT`
+  (e.g. secret disclosure) need to tell the owner apart from other allowed
+  users. A `get_me()` failure is non-fatal: prompts go out unmarked.
 
 ### Service model — systemd user unit
 
