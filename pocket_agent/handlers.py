@@ -18,7 +18,7 @@ from . import config, i18n
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
 from .sessions import store
-from .access import _allowed, _author, _is_allowed_user
+from .access import _allowed, _author, _is_allowed_user, author_label
 from .process import _active_tasks, _bot_proc_pids, _start_bg
 from .retry import _retry_backoff_delay, _run_with_retry, download_media_with_retry
 from .commands import _clear_attach, on_command
@@ -236,6 +236,26 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
     _start_bg(_run_and_reply(client, message, st, text, [], cwd=project_root))
 
 
+def _author_block(message: Message) -> str:
+    """One-line identity header for the agent prompt: who is speaking now.
+
+    The agent must know the sender (the owner account vs another allowed
+    user) to apply owner-only rules. The id is included — names can collide.
+    """
+    return f"[{i18n.t('prompt.author_header')}: {author_label(message)}]"
+
+
+def _with_author_block(prompt: str, message: Message) -> str:
+    """Prepend the author block unless the prompt is the /clear command.
+
+    /clear is matched exactly downstream (handlers and backends), so a
+    prefix would break it — the command carries no identity need anyway.
+    """
+    if prompt.strip().lower() == "/clear":
+        return prompt
+    return _author_block(message) + "\n" + prompt
+
+
 async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None):
     """The common point: launch the agent + output the result.
 
@@ -258,6 +278,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     project = Path(cwd) if cwd else Path(st.project_root)
     # Mask this working dir in every reply/attachment sent during the run.
     set_active_cwd(str(project))
+    # Identify the speaker: the agent must know WHO wrote the current message
+    # (the owner account vs another allowed user) to apply owner-only rules.
+    prompt = _with_author_block(prompt, message)
     # If the user replied to a message — feed the quoted content (text + the
     # quoted attachments) to the agent along with the user's own text. The reply
     # context is prepended to the prompt; the quoted files are downloaded into

@@ -13,7 +13,7 @@ from pyrogram import raw
 from pyrogram.errors import AuthKeyUnregistered, SessionPasswordNeeded
 from pyrogram.types import PhoneNumberAuthenticationSettings
 
-from . import config, i18n
+from . import access, config, i18n
 from .attach import _fmt_bytes, sweep_old_attachments
 from .log import log_filename, maybe_cleanup_old_logs, parse_no_proxy, parse_log_flag, setup_logging
 from .process import _active_tasks, acquire_single_instance
@@ -490,6 +490,17 @@ async def main():
             sys.__stdout__.write("\n" + msg + "\n")
             sys.__stdout__.flush()
             return
+
+    # Identify the owner account (the one the bot runs under). Prompt headers
+    # and quote lines mark the owner's messages (access.author_label), so the
+    # agent can apply owner-only rules (e.g. secret disclosure). Not fatal:
+    # on failure the bot keeps working as before, just without the OWNER tag.
+    try:
+        me = await app.get_me()
+        access.OWNER_ID = me.id
+        logger.info("Owner account identified: id=%s", me.id)
+    except Exception as e:
+        logger.warning("Could not identify the owner account: %s", _friendly(str(e)))
 
     logger.info("Bot running and working (in %s)", config.SANDBOX_ROOT)
     ui_log(i18n.t("client.running"))

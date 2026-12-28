@@ -73,8 +73,9 @@ class TestCollectReplyContext(unittest.TestCase):
         # Header is localized — just check the leading bracket and the content.
         self.assertTrue(rc.text_block.startswith("["))
         self.assertIn("Original message", rc.text_block)
-        # The quoted author is not included in the context.
-        self.assertNotIn("Alice", rc.text_block)
+        # The quoted author IS included now — the agent must be able to tell
+        # whose words these are (owner vs another allowed user).
+        self.assertIn("@bob", rc.text_block)
         self.assertEqual(rc.image_paths, [])
 
     def test_chain_reply_on_reply(self):
