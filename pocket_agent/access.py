@@ -1,8 +1,49 @@
 """Access control: who may write to the bot and in which chats."""
 
+from typing import Optional
+
 from pyrogram.types import Message
 
-from . import config
+from . import config, i18n
+
+
+# The bot's own account id, set after a successful connect in client.main()
+# (app.get_me()). In a userbot this is the owner's account. Prompt headers and
+# quote lines use it to mark WHO wrote a message, so the agent can apply
+# owner-only rules (e.g. secret disclosure) and tell the owner apart from
+# other allowed users. None — identification failed; prompts stay unmarked.
+OWNER_ID: Optional[int] = None
+
+
+def is_owner(user_id: int) -> bool:
+    """Whether the message author is the owner (the account the bot runs under)."""
+    return OWNER_ID is not None and user_id == OWNER_ID
+
+
+def author_label(message: Message) -> str:
+    """Human-readable author label for agent prompts: name, @username, id,
+    OWNER tag when the author is the owner.
+
+    The agent needs to know WHO wrote a message (the current one or a quoted
+    one) — names can collide, the id cannot. The OWNER tag lets owner-only
+    rules (e.g. secret disclosure) be applied reliably.
+    """
+    fu = getattr(message, "from_user", None)
+    if fu is not None:
+        name = " ".join(x for x in (getattr(fu, "first_name", None),
+                                    getattr(fu, "last_name", None)) if x)
+        username = getattr(fu, "username", None)
+        uid = fu.id
+    else:
+        name = ""
+        username = None
+        uid = message.chat.id
+    parts = [p for p in (name, f"@{username}" if username else "") if p]
+    # The id always goes in — names and @usernames can collide; the id cannot.
+    label = ", ".join(parts + [f"id={uid}"])
+    if is_owner(uid):
+        label += i18n.t("prompt.owner_tag")
+    return label
 
 
 def _is_allowed_user(user_id: int) -> bool:

@@ -14,7 +14,7 @@ from typing import Optional
 from pyrogram.types import Message
 
 from . import i18n
-from .access import _author
+from .access import author_label
 from .retry import download_media_with_retry
 from .attach import (
     _attach_ext,
@@ -140,7 +140,10 @@ async def collect_reply_context(message: Message, cwd: Path) -> ReplyContext:
         else:
             path_mark = ""
 
-        headline = f"[{kind or 'message'}]"
+        # The author goes into the headline: the agent must be able to tell
+        # whose words these are (owner vs another user) — owner-only rules
+        # (e.g. secret disclosure) depend on it.
+        headline = f"[{kind or 'message'}{i18n.t('reply.quoted_author')}{author_label(msg)}]"
         detail = f": {body}" if body else ""
         parts.append(f"{headline}{detail}{path_mark}")
 
