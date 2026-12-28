@@ -142,7 +142,7 @@ async def on_all_message(client, message: Message):
     if _is_sandbox_message(text) or (has_attach and _is_sandbox_message(caption)):
         if not _is_allowed_user(user_id):
             return
-        # A forward keeps the original text, so a forwarded '@leg ...' copy
+        # A forward keeps the original text, so a forwarded '@helpbot ...' copy
         # would otherwise reach the sandbox as a fresh request. Skip it.
         if _is_forward(message):
             return

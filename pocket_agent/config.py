@@ -353,10 +353,19 @@ KEEP_AWAKE_COMMAND: str = os.getenv("KEEP_AWAKE_COMMAND", "caffeinate -i -m").st
 SANDBOX_ROOT: Path = _path_env("SANDBOX_ROOT", str(Path.home() / ".pocket-agent" / "sandbox"))
 
 # SANDBOX_COMMAND — the trigger string to launch the sandbox "in any chat".
-# A message must start with this string (after lstrip), then a space + command/text.
+# A message must start with this string (after lstrip), then a separator
+# (see SANDBOX_TRIGGER_SEPARATORS) + command/text.
 # If unset or empty — the default "@helpbot" (a bot mention) is used.
 # The real value is shown in /help and other help texts (see format_command_hint).
 SANDBOX_COMMAND: str = (os.getenv("SANDBOX_COMMAND", "") or "@helpbot").strip()
+
+# SANDBOX_TRIGGER_SEPARATORS — characters that may directly follow the trigger
+# for the message to count as a sandbox launch. The default covers whitespace
+# plus the punctuation naturally typed after a mention ("@helpbot, что ...",
+# "@helpbot: что ..."). Set it to customize (quote the value if it contains
+# spaces); unset or empty — the default is used.
+SANDBOX_TRIGGER_SEPARATORS: str = (os.getenv("SANDBOX_TRIGGER_SEPARATORS")
+                                    or " \t\r\n,;:!?—–.")
 
 
 # ---------------------------------------------------------------------------

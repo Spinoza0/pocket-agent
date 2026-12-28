@@ -11,6 +11,7 @@ import os
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
 from pocket_agent import handlers, attach, reply, sandbox  # noqa: E402
+from pocket_agent import config  # noqa: E402
 
 
 class TestAgentParsing(unittest.TestCase):
@@ -47,6 +49,30 @@ class TestAgentParsing(unittest.TestCase):
         self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot\ttab"), "tab")
         self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot"), "")
         self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot   "), "")
+
+    def test_is_sandbox_message_punctuation(self):
+        # Natural addressing after the trigger: "@helpbot, ..." etc. The default
+        # SANDBOX_TRIGGER_SEPARATORS covers whitespace + punctuation.
+        for tail in [", чем ты лучше", ": тест", "; тест", "! тест", "? тест",
+                     " — тест", " – тест", ". тест"]:
+            self.assertTrue(sandbox._is_sandbox_message("@helpbot" + tail),
+                            f"trigger + {tail!r} must match")
+
+    def test_strip_sandbox_prefix_punctuation(self):
+        self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot, чем ты лучше"),
+                         "чем ты лучше")
+        self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot — тест"), "тест")
+        self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot. тест"), "тест")
+        # Trigger + separator only — empty tail (ignored downstream, not a crash).
+        self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot,"), "")
+
+    def test_custom_separators(self):
+        # A custom value replaces the default set entirely.
+        with mock.patch.object(config, "SANDBOX_TRIGGER_SEPARATORS", "|"):
+            self.assertTrue(sandbox._is_sandbox_message("@helpbot|тест"))
+            self.assertEqual(sandbox._strip_sandbox_prefix("@helpbot|тест"), "тест")
+            self.assertFalse(sandbox._is_sandbox_message("@helpbot тест"))
+            self.assertFalse(sandbox._is_sandbox_message("@helpbot, тест"))
 
 
 class _FakeMedia:

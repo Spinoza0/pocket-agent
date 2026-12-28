@@ -108,6 +108,7 @@ Optional:
 - `BOT_LANG` — the bot's message language (Telegram + console): `en` or `ru`. One language = one file in `pocket_agent/locale/`. Empty/unknown → `en`.
 - `AGENT_GENDER` — the agent's grammatical gender (`male` | `female`), so the bot refers to itself in the right form. The agent gets the gender hint via the system prompt (writes correctly in any language), and the bot's own Russian messages agree in gender. Empty → `male`.
 - `SANDBOX_COMMAND` — the trigger string to run the sandbox in any chat, e.g. `@helpbot`. Must not collide with a reserved bot command.
+- `SANDBOX_TRIGGER_SEPARATORS` — characters allowed directly after `SANDBOX_COMMAND` for the message to count as a sandbox launch. Default (unset or empty): whitespace plus `,;:!?—–.`, so natural addressing like `@helpbot, ...` works. A custom value replaces the default entirely — quote it if it contains spaces.
 - `SANDBOX_ROOT` — the directory (sandbox) where sandboxing runs for `SANDBOX_COMMAND` messages. If unset — the `~/.pocket-agent/sandbox` sandbox is used.
 
 `BOT_LANG`, `AGENT_GENDER`, `SANDBOX_COMMAND` and `AUTH_CODE_MODE` are **live** — they can be changed on the fly from an allowed chat (plain message, without the sandbox codeword) via `/config KEY=VALUE ...` (full setting names, case-insensitive). With no arguments `/config` shows them and their current values.
