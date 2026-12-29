@@ -226,11 +226,12 @@ AGENT_SYSTEM_PROMPT: str = os.getenv("AGENT_SYSTEM_PROMPT", "").strip()
 
 # ATTACHMENT_SYSTEM_PROMPT — how to mark files the agent creates as attachments
 # to send back (save the result into .pocket_agent_attach and print a
-# "[FILE: path]" marker line) plus the answer-style rule (minimal narration,
-# short final answer). Merged with AGENT_SYSTEM_PROMPT into the single
-# system prompt of every call (see backends._system_prompt). An empty/absent
-# value falls back to the built-in instruction below (attachments stay on); set
-# the text to override it.
+# "[FILE: path]" marker line), plus the answer-style rule (minimal narration,
+# short final answer) and the Telegram formatting rule (plain-text delivery:
+# row-based tables, emoji section headings). Merged with AGENT_SYSTEM_PROMPT
+# into the single system prompt of every call (see backends._system_prompt).
+# An empty/absent value falls back to the built-in instruction below
+# (attachments stay on); set the text to override it.
 ATTACHMENT_SYSTEM_PROMPT: str = (
     os.getenv("ATTACHMENT_SYSTEM_PROMPT", "").strip()
     or "Attachments rule. When you finish and a result file should be delivered "
@@ -262,7 +263,18 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "answer is a generated file, at most one short sentence (e.g. 'Done.') "
        "— nothing more. Expand ONLY when the user explicitly asked for details "
        "or explanations in their message; then answer that part fully, still "
-       "without process narration."
+       "without process narration.\n\n"
+       "Telegram formatting. Your output is delivered to Telegram as PLAIN "
+       "text — the bot sends it without markup parsing. Consequences: pipe "
+       "tables (| a | b |) are NOT rendered as tables — they show as raw "
+       "pipes with misaligned columns (proportional font); **bold** shows "
+       "with literal asterisks; ``` fences show with literal backticks. "
+       "Rules: (1) format tables row-based — 'label: value', one object per "
+       "line; (2) a compact table may be wrapped in a ``` block to visually "
+       "separate it; (3) separate sections with emoji headings and blank "
+       "lines, no === rules; (4) keep lines short (~60 characters) — phones "
+       "wrap long ones; (5) code, commands and paths stay verbatim — there "
+       "is no syntax highlighting."
 )
 
 # The root within which the bot may create/switch projects.

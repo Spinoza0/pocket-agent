@@ -87,6 +87,13 @@ class TestAttachmentPromptRule(unittest.TestCase):
         self.assertIn("Answer style", config.ATTACHMENT_SYSTEM_PROMPT)
         self.assertIn("at most one short sentence", config.ATTACHMENT_SYSTEM_PROMPT)
 
+    def test_prompt_requires_telegram_formatting(self):
+        # Output travels as plain text (reply.py sends without parse_mode):
+        # the built-in prompt must carry the table/section formatting rule.
+        from pocket_agent import config
+        self.assertIn("Telegram formatting", config.ATTACHMENT_SYSTEM_PROMPT)
+        self.assertIn("row-based", config.ATTACHMENT_SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()
