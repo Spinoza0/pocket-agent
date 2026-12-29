@@ -94,6 +94,14 @@ class TestAttachmentPromptRule(unittest.TestCase):
         self.assertIn("Telegram formatting", config.ATTACHMENT_SYSTEM_PROMPT)
         self.assertIn("row-based", config.ATTACHMENT_SYSTEM_PROMPT)
 
+    def test_prompt_requires_code_formatting(self):
+        # Code convention for plain-text Telegram: short commands in single
+        # backticks, multi-line code in a ```-fenced block (both literal).
+        from pocket_agent import config
+        self.assertIn("single backticks", config.ATTACHMENT_SYSTEM_PROMPT)
+        self.assertIn("```-fenced block", config.ATTACHMENT_SYSTEM_PROMPT)
+        self.assertIn("no monospace rendering", config.ATTACHMENT_SYSTEM_PROMPT)
+
 
 if __name__ == "__main__":
     unittest.main()
