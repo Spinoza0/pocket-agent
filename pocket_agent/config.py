@@ -273,8 +273,13 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "line; (2) a compact table may be wrapped in a ``` block to visually "
        "separate it; (3) separate sections with emoji headings and blank "
        "lines, no === rules; (4) keep lines short (~60 characters) — phones "
-       "wrap long ones; (5) code, commands and paths stay verbatim — there "
-       "is no syntax highlighting."
+       "wrap long ones; (5) code formatting: there is no syntax highlighting "
+       "and no monospace rendering — backticks and ``` fences show literally. "
+       "Keep code, commands and paths verbatim. Wrap short commands and paths "
+       "in single backticks (`git status`) so they stand out from prose. Put "
+       "multi-line code in a ```-fenced block: the fences show literally but "
+       "separate the block from the text; keep the original line breaks and "
+       "indentation inside it; no bold or colour markers inside code."
 )
 
 # The root within which the bot may create/switch projects.
