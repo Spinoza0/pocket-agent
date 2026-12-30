@@ -1,7 +1,9 @@
 """Sending bot messages: unified format + retries on transient Telegram errors."""
 
+import json
 import logging
 import re
+import subprocess
 import time
 from contextvars import ContextVar
 from pathlib import Path
@@ -233,6 +235,39 @@ def _attachment_kind(path: str) -> str:
     return "document"
 
 
+# Telegram video-note limits: a square video, at most 60 seconds, at most 10 MB.
+_VIDEO_NOTE_MAX_BYTES = 10 * 1024 * 1024
+_VIDEO_NOTE_MAX_SECONDS = 60
+
+
+def _probe_video_note(path) -> tuple[bool, int, int]:
+    """Check a video file against the Telegram video-note limits (square, ≤60s, ≤10MB).
+
+    Returns (compatible, duration_sec, side_px). Any failure — missing ffprobe,
+    unreadable metadata, non-square, too long, too big — gives (False, 0, 0) so
+    the caller keeps the regular-video path.
+    """
+    p = Path(path)
+    try:
+        if p.stat().st_size > _VIDEO_NOTE_MAX_BYTES:
+            return False, 0, 0
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-select_streams", "v:0",
+             "-show_entries", "stream=width,height:format=duration",
+             "-of", "json", str(p)],
+            capture_output=True, text=True, timeout=10, check=True,
+        )
+        meta = json.loads(out.stdout)
+        stream = meta["streams"][0]
+        width, height = int(stream["width"]), int(stream["height"])
+        duration = float((meta.get("format") or {}).get("duration") or 0)
+        if width == height and 0 < duration <= _VIDEO_NOTE_MAX_SECONDS:
+            return True, int(duration), width
+        return False, 0, 0
+    except Exception:
+        return False, 0, 0
+
+
 async def _send_attachment(client, message: Message, path):
     """Send a result file back to Telegram, choosing the method by extension.
 
@@ -244,12 +279,20 @@ async def _send_attachment(client, message: Message, path):
     attempt failed — so we map it to (success -> None, failure -> error text).
     """
     kind = _attachment_kind(str(path))
+    note_meta: tuple[int, int] | None = None
+    if kind == "video":
+        # A square mp4 that fits the video-note limits goes out as a round
+        # video note — the shape users expect when they ask for a circle video.
+        ok, dur, side = _probe_video_note(path)
+        if ok:
+            kind = "video_note"
+            note_meta = (dur, side)
     last_err: Exception | None = None
 
     async def _once():
         nonlocal last_err
         try:
-            return await _send_attachment_once(client, message, path, kind)
+            return await _send_attachment_once(client, message, path, kind, note_meta)
         except Exception as e:  # keep the real reason for the failure report
             last_err = e
             raise
@@ -267,17 +310,31 @@ async def _send_attachment(client, message: Message, path):
     return None
 
 
-async def _send_attachment_once(client, message: Message, path, kind: str):
+async def _send_attachment_once(client, message: Message, path, kind: str,
+                                 note_meta: tuple[int, int] | None = None):
     """The actual Pyrogram send for one attachment. Raises on error (retried).
 
     Every send carries the _BOT_EMOJI caption — the same marker text replies
-    get, so a file sent by the bot is never mistaken for a human's.
+    get, so a file sent by the bot is never mistaken for a human's. Exception:
+    a video note has NO caption field in Telegram, so its marker lives in the
+    text reply that accompanies it.
     """
     chat_id = message.chat.id
     if kind == "photo":
         sent = await client.send_photo(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "video":
         sent = await client.send_video(chat_id, str(path), caption=_BOT_EMOJI)
+    elif kind == "video_note":
+        dur, side = note_meta or (0, 0)
+        try:
+            sent = await client.send_video_note(
+                chat_id, str(path), duration=dur, length=side or 1)
+        except Exception as e:
+            # The probe can miss limits Telegram enforces at upload time
+            # (codec rejection, FilePartMissing) — deliver the file as a
+            # regular video instead of losing it.
+            logger.warning("video_note send failed (%r), falling back to video", e)
+            sent = await client.send_video(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "voice":
         sent = await client.send_voice(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "audio":

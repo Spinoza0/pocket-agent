@@ -256,6 +256,10 @@ ATTACHMENT_SYSTEM_PROMPT: str = (
        "earlier requests belong to other conversations and were delivered "
        "there — do not mark them again. If you created no file to send, print "
        "nothing.\n\n"
+       "Video notes. When the user asks for a Telegram video note (a round "
+       "video message), produce a square mp4 — width equal to height, at most "
+       "60 seconds and 10 MB — and mark it like any other file: the bot sends "
+       "such files as video notes automatically.\n\n"
        "Answer style. While working, keep text to a minimum: no running "
        "commentary ('now I will...', 'checking...', 'generating...'), no "
        "plans, no description of your steps — the user needs the result, not "
@@ -293,7 +297,19 @@ DEFAULT_PROJECT: str = os.getenv("DEFAULT_PROJECT", "")
 MAX_PROMPT_LENGTH: int = int(os.getenv("MAX_PROMPT_LENGTH", "8000"))
 
 # Timeout of a single agent call (sec). 0 = no limit.
+# Idle limit: fires only when the agent produces NO output for the window.
 AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
+
+# Hard wall-clock ceiling on a single agent run (sec), regardless of output.
+# Complements AGENT_TIMEOUT_SECONDS: a run that keeps writing forever (a retry
+# loop on a flaky site, a toolchain loop) never trips the idle limit — only
+# this one does. 0 = no limit.
+AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "3600"))
+
+# Per-attempt ceiling on a Telegram media download (sec). MTProto can hang
+# silently (no exception), and the retry loop only fires on exceptions — without
+# this a hung download would wait forever. 0 = no limit.
+DOWNLOAD_TIMEOUT_SECONDS: float = float(os.getenv("DOWNLOAD_TIMEOUT_SECONDS", "120"))
 
 
 # ---------------------------------------------------------------------------

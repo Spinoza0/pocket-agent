@@ -295,6 +295,15 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   one chat before the first run finishes used to resume-merge into the same
   session — one answer for both questions, the first left unanswered (issue
   seen 2026-12-30). The second run now waits; different chats stay parallel.
+  While queued, its indicator says `handlers.queued` instead of "working".
+- Auto-stop of hung runs (makes `/kill` mostly unnecessary): `runner._pick_wait`
+  waits for the smaller of two windows — `AGENT_TIMEOUT_SECONDS` (idle: no
+  output at all) and `AGENT_MAX_RUN_SECONDS` (wall-clock ceiling, stops a run
+  that keeps writing forever). Either firing kills the process group and the
+  chat gets `runner.timeout` / `runner.cap_exceeded`. A silent MTProto download
+  hang has no exception, so `retry.download_media_with_retry` stops each attempt
+  at `DOWNLOAD_TIMEOUT_SECONDS` and lets its retry loop work. `/kill` remains
+  as the manual "don't wait — kill now" escape hatch.
 - opencode specifics: `run --format json --auto` (no terminal — permissions
   must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
   `--file`; no system-prompt flag — the system parts are prepended to the user
@@ -428,6 +437,14 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   same folder as downloaded attachments), so `/clearattach` cleans them. Paths from
   the marker are resolved against the working dir and must NOT escape it
   (`handlers._resolve_attachment_path`).
+- **Video notes**: `_send_attachment` upgrades the kind `video` → `video_note`
+  when `_probe_video_note` (ffprobe; optional — without it every video takes the
+  regular path) says the mp4 is square, ≤60 s and ≤10 MB (Telegram's video-note
+  limits). `send_video_note` carries no caption (Telegram has no caption field
+  for video notes — the 🤖 marker stays in the accompanying text reply). If the
+  video-note send fails, the file falls back to regular `send_video` with a
+  warning, so nothing is lost. `ATTACHMENT_SYSTEM_PROMPT` carries a short hint
+  so the agent produces a square short mp4 when asked for a video note.
 
 ### Background attachment cleanup (age-based)
 

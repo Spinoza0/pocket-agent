@@ -5,7 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from pocket_agent.reply import _attachment_kind, _send_attachment
+from pocket_agent.reply import _attachment_kind, _probe_video_note, _send_attachment
 from pocket_agent.runner import extract_file_markers
 from pocket_agent.handlers import _resolve_attachment_path
 
@@ -129,6 +129,99 @@ class TestSendAttachment(unittest.TestCase):
                 err = self._run(_send_attachment(client, self._message(), path))
         self.assertIsInstance(err, str)
         self.assertTrue(any("VOICE_MESSAGE_TOO_BIG" in m for m in cm.output))
+
+
+def _ffprobe_json(width: int, height: int, duration: str) -> str:
+    import json
+    return json.dumps({
+        "streams": [{"width": width, "height": height}],
+        "format": {"duration": duration},
+    })
+
+
+class TestVideoNote(unittest.TestCase):
+    """Sending a square short mp4 as a Telegram video note (round video)."""
+
+    def _run(self, coro):
+        import asyncio
+        return asyncio.run(coro)
+
+    def _message(self):
+        msg = mock.Mock()
+        msg.chat.id = 123
+        return msg
+
+    def _probe_with(self, width, height, duration, size=1024):
+        with TemporaryDirectory() as d:
+            p = Path(d) / "a.mp4"
+            p.write_bytes(b"x" * size)
+            fake = mock.Mock(stdout=_ffprobe_json(width, height, duration))
+            with mock.patch("pocket_agent.reply.subprocess.run", return_value=fake):
+                return _probe_video_note(p)
+
+    def test_square_short_is_compatible(self):
+        self.assertEqual(self._probe_with(512, 512, "12.0"), (True, 12, 512))
+
+    def test_boundary_60s_ok(self):
+        self.assertEqual(self._probe_with(512, 512, "60.0"), (True, 60, 512))
+
+    def test_not_square(self):
+        self.assertEqual(self._probe_with(640, 480, "12.0"), (False, 0, 0))
+
+    def test_too_long(self):
+        self.assertEqual(self._probe_with(512, 512, "90.0"), (False, 0, 0))
+
+    def test_too_big_skips_ffprobe(self):
+        with TemporaryDirectory() as d:
+            p = Path(d) / "a.mp4"
+            p.write_bytes(b"x" * (11 * 1024 * 1024))
+            run = mock.Mock()
+            with mock.patch("pocket_agent.reply.subprocess.run", run):
+                self.assertEqual(_probe_video_note(p), (False, 0, 0))
+            run.assert_not_called()
+
+    def test_no_ffprobe_degrades_to_video(self):
+        with TemporaryDirectory() as d:
+            p = Path(d) / "a.mp4"
+            p.write_bytes(b"x" * 1024)
+            with mock.patch("pocket_agent.reply.subprocess.run",
+                             side_effect=FileNotFoundError):
+                self.assertEqual(_probe_video_note(p), (False, 0, 0))
+
+    def test_missing_file_degrades_to_video(self):
+        self.assertEqual(
+            _probe_video_note(Path("/tmp/definitely-missing-video-note.mp4")),
+            (False, 0, 0))
+
+    def test_square_mp4_sent_as_video_note(self):
+        client = mock.AsyncMock()
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(True, 12, 512)):
+            err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        self.assertIsNone(err)
+        client.send_video_note.assert_awaited_once_with(123, "/tmp/a.mp4",
+                                                        duration=12, length=512)
+        client.send_video.assert_not_awaited()
+
+    def test_non_square_stays_regular_video(self):
+        client = mock.AsyncMock()
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(False, 0, 0)):
+            self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        client.send_video.assert_awaited_once_with(123, "/tmp/a.mp4", caption="🤖")
+        client.send_video_note.assert_not_awaited()
+
+    def test_video_note_failure_falls_back_to_video(self):
+        client = mock.AsyncMock()
+        client.send_video_note = mock.AsyncMock(side_effect=RuntimeError("FILE_PART_MISSING"))
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(True, 12, 512)):
+            with self.assertLogs("pocket_agent", level="WARNING") as cm:
+                err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        # The fallback video send succeeded — no error string for the user.
+        self.assertIsNone(err)
+        client.send_video.assert_awaited_once_with(123, "/tmp/a.mp4", caption="🤖")
+        self.assertTrue(any("FILE_PART_MISSING" in m for m in cm.output))
 
 
 class TestResolveAttachmentPath(unittest.TestCase):
