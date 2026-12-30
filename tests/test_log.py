@@ -1,105 +1,89 @@
-"""Logging tests (issue #12): the --log flag, levels, the file handler."""
+"""Logging tests: the --log level parsing and the journal (stderr) handler.
+
+The bot writes no log files — every record goes to stderr, which the service
+journal carries. setup_journal_logging attaches ONE root-level StreamHandler,
+so Pyrogram's loggers (propagating to root) reach the journal too.
+"""
 
 import io
 import logging
 import sys
-import tempfile
 import unittest
-from pathlib import Path
-from unittest import mock
 
 from pocket_agent import log
 
 
-class TestParseLogFlag(unittest.TestCase):
-    """parse_log_flag parses the --log[=level] flag from argv."""
+class TestParseLogLevel(unittest.TestCase):
+    """parse_log_level: the --log[=level] flag -> journal verbosity."""
 
-    def test_no_flag_disabled(self):
-        enabled, level = log.parse_log_flag(["python", "-m", "pocket_agent"])
-        self.assertFalse(enabled)
-        self.assertEqual(level, logging.ERROR)
+    def test_no_flag_is_default(self):
+        self.assertEqual(log.parse_log_level(["python", "-m", "pocket_agent"]),
+                         log._DEFAULT_LEVEL)
 
-    def test_bare_flag_defaults_to_error(self):
-        enabled, level = log.parse_log_flag(["--log"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.ERROR)
+    def test_bare_flag_is_default(self):
+        self.assertEqual(log.parse_log_level(["--log"]), log._DEFAULT_LEVEL)
 
     def test_log_equals_info(self):
-        enabled, level = log.parse_log_flag(["--log=info"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.INFO)
+        self.assertEqual(log.parse_log_level(["--log=info"]), logging.INFO)
 
     def test_log_equals_debug(self):
-        enabled, level = log.parse_log_flag(["--log=debug"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.DEBUG)
+        self.assertEqual(log.parse_log_level(["--log=debug"]), logging.DEBUG)
 
     def test_log_equals_error(self):
-        enabled, level = log.parse_log_flag(["--log=error"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.ERROR)
+        self.assertEqual(log.parse_log_level(["--log=error"]), logging.ERROR)
 
-    def test_unknown_level_falls_back_to_error(self):
-        enabled, level = log.parse_log_flag(["--log=verbose"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.ERROR)
+    def test_unknown_level_falls_back_to_default(self):
+        self.assertEqual(log.parse_log_level(["--log=verbose"]), log._DEFAULT_LEVEL)
 
     def test_among_other_args(self):
-        enabled, level = log.parse_log_flag(["--log=info", "--verbose"])
-        self.assertTrue(enabled)
-        self.assertEqual(level, logging.INFO)
+        self.assertEqual(log.parse_log_level(["--log=info", "--verbose"]),
+                         logging.INFO)
 
 
-class TestParseLevel(unittest.TestCase):
-    """parse_level converts a string to a logging level."""
+class TestSetupJournalLogging(unittest.TestCase):
+    """setup_journal_logging attaches a stderr handler to the ROOT logger, and
+    records from ANY logger (e.g. pyrogram's) reach it."""
 
-    def test_none_is_error(self):
-        self.assertEqual(log.parse_level(None), logging.ERROR)
+    def test_attaches_stderr_handler_at_level(self):
+        root = logging.getLogger()
+        saved_handlers = list(root.handlers)
+        saved_level = root.level
+        try:
+            root.handlers = []  # basicConfig attaches only when root has none
+            log.setup_journal_logging(logging.DEBUG)
+            self.assertEqual(root.level, logging.DEBUG)
+            handlers = [h for h in root.handlers
+                        if isinstance(h, logging.StreamHandler)]
+            self.assertTrue(handlers, "no StreamHandler attached to root")
+            self.assertIs(handlers[0].stream, sys.stderr)
+            # A record on a child logger (Pyrogram-style) must reach the handler.
+            buf = io.StringIO()
+            handlers[0].stream = buf
+            logging.getLogger("pyrogram.connection").warning("Connection failed: boom")
+            handlers[0].stream = sys.stderr
+            self.assertIn("Connection failed", buf.getvalue())
+        finally:
+            root.handlers = saved_handlers
+            root.setLevel(saved_level)
 
-    def test_empty_is_error(self):
-        self.assertEqual(log.parse_level(""), logging.ERROR)
-
-    def test_case_insensitive(self):
-        self.assertEqual(log.parse_level("INFO"), logging.INFO)
-        self.assertEqual(log.parse_level("Debug"), logging.DEBUG)
-
-    def test_warning_alias(self):
-        self.assertEqual(log.parse_level("warn"), logging.WARNING)
-
-
-class TestSetupLogging(unittest.TestCase):
-    """setup_logging creates a file and attaches a FileHandler."""
-
-    def test_creates_file_and_handler(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            log_path = Path(tmp) / "bot.log"
-            returned = log.setup_logging(logging.INFO, log_path)
-            logger = logging.getLogger("pocket_agent")
-            self.assertTrue(log_path.exists())
-            self.assertEqual(returned, log_path)
-            self.assertTrue(any(isinstance(h, logging.FileHandler) for h in logger.handlers))
-            logger.info("test-message")
-            logger.handlers[-1].flush()
-            content = log_path.read_text(encoding="utf-8")
-            self.assertIn("test-message", content)
+    def test_default_level_is_info(self):
+        # "All logs of any kind into the journal": the default carries every
+        # meaningful event; per-packet noise is DEBUG-only.
+        self.assertEqual(log._DEFAULT_LEVEL, logging.INFO)
 
 
-class TestOldLogsAndCleanup(unittest.TestCase):
-    """old_logs and maybe_cleanup_old_logs."""
+class TestLogLine(unittest.TestCase):
+    """log_line: a plain one-shot write to stderr."""
 
-    def _make_logs(self, tmp, names=("pocket-agent-2026-09-15.log",)):
-        d = Path(tmp)
-        d.mkdir(parents=True, exist_ok=True)
-        for n in names:
-            (d / n).write_text("x", encoding="utf-8")
-        return d
-
-    def test_old_logs_lists_only_log_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            d = self._make_logs(tmp, ["pocket-agent-a.log", "other.txt"])
-            with mock.patch.object(log, "log_dir", return_value=d):
-                logs = log.old_logs()
-            self.assertEqual([p.name for p in logs], ["pocket-agent-a.log"])
+    def test_writes_single_line(self):
+        buf = io.StringIO()
+        saved = sys.stderr
+        try:
+            sys.stderr = buf
+            log.log_line("hello\n")
+        finally:
+            sys.stderr = saved
+        self.assertEqual(buf.getvalue(), "hello\n")
 
 
 class TestParseNoProxy(unittest.TestCase):
@@ -113,29 +97,6 @@ class TestParseNoProxy(unittest.TestCase):
 
     def test_present_alongside_log(self):
         self.assertTrue(log.parse_no_proxy(["pocket-agent", "--log=DEBUG", "--no-proxy"]))
-
-
-class TestAskYesNo(unittest.TestCase):
-    """_ask_yes_no must not crash on non-UTF-8 stdin (it reads bytes)."""
-
-    def _feed(self, data: bytes):
-        buf = io.BytesIO(data)
-        with mock.patch.object(sys, "stdin", io.TextIOWrapper(buf, encoding="utf-8")):
-            return log._ask_yes_no("Delete? [y/N] ", default=False)
-
-    def test_yes(self):
-        self.assertTrue(self._feed(b"y\n"))
-
-    def test_no_default(self):
-        self.assertFalse(self._feed(b"n\n"))
-
-    def test_empty_default(self):
-        self.assertFalse(self._feed(b"\n"))
-
-    def test_non_utf8_bytes_do_not_crash(self):
-        # A byte sequence that is invalid UTF-8 (0xd0 followed by newline) used to
-        # raise UnicodeDecodeError in input(); now decoded with errors=replace.
-        self.assertFalse(self._feed(b"\xd0\n"))
 
 
 if __name__ == "__main__":
