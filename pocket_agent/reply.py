@@ -235,37 +235,75 @@ def _attachment_kind(path: str) -> str:
     return "document"
 
 
-# Telegram video-note limits: a square video, at most 60 seconds, at most 10 MB.
+# Telegram video-note limits: a square video, at most 60 seconds, at most 10 MB,
+# and at most 640 px per side — Telegram stores wider uploads but every client
+# shows them as "unsupported".
 _VIDEO_NOTE_MAX_BYTES = 10 * 1024 * 1024
 _VIDEO_NOTE_MAX_SECONDS = 60
+_VIDEO_NOTE_MAX_SIDE = 640
 
 
-def _probe_video_note(path) -> tuple[bool, int, int]:
-    """Check a video file against the Telegram video-note limits (square, ≤60s, ≤10MB).
+def _probe_video_note(path) -> tuple[bool, int, int, str]:
+    """Check a video file against the Telegram video-note limits.
 
-    Returns (compatible, duration_sec, side_px). Any failure — missing ffprobe,
-    unreadable metadata, non-square, too long, too big — gives (False, 0, 0) so
-    the caller keeps the regular-video path.
+    Returns (compatible, duration_sec, side_px, pix_fmt). Any failure — missing
+    ffprobe, unreadable metadata, non-square, too long, too big — gives
+    (False, 0, 0, "") so the caller keeps the regular-video path.
     """
     p = Path(path)
     try:
         if p.stat().st_size > _VIDEO_NOTE_MAX_BYTES:
-            return False, 0, 0
+            return False, 0, 0, ""
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-select_streams", "v:0",
-             "-show_entries", "stream=width,height:format=duration",
+             "-show_entries", "stream=width,height,pix_fmt:format=duration",
              "-of", "json", str(p)],
             capture_output=True, text=True, timeout=10, check=True,
         )
         meta = json.loads(out.stdout)
         stream = meta["streams"][0]
         width, height = int(stream["width"]), int(stream["height"])
+        pix_fmt = str(stream.get("pix_fmt") or "")
         duration = float((meta.get("format") or {}).get("duration") or 0)
         if width == height and 0 < duration <= _VIDEO_NOTE_MAX_SECONDS:
-            return True, int(duration), width
-        return False, 0, 0
+            return True, int(duration), width, pix_fmt
+        return False, 0, 0, ""
     except Exception:
-        return False, 0, 0
+        return False, 0, 0, ""
+
+
+def _video_note_side(side: int) -> int:
+    """Video-note diameter to send: at most 640 px, even (yuv420p needs it)."""
+    s = min(side, _VIDEO_NOTE_MAX_SIDE)
+    return s - 1 if s % 2 else s
+
+
+def _transcode_video_note(path, side: int) -> str | None:
+    """Re-encode a square mp4 into Telegram-safe video-note form: scaled down
+    to `side` px, yuv420p/libx264. Returns the temp file path, or None when
+    ffmpeg is missing or the encode fails — the caller keeps the video path.
+    """
+    src = Path(path)
+    s = _video_note_side(side)
+    dst = src.with_name(f"{src.stem}_vn{s}.mp4")
+    cmd = ["ffmpeg", "-y", "-v", "error", "-i", str(src),
+           "-vf", f"scale={s}:{s}", "-pix_fmt", "yuv420p",
+           "-c:v", "libx264", "-preset", "veryfast", "-crf", "26",
+           "-c:a", "aac", "-b:a", "128k", "-movflags", "+faststart",
+           str(dst)]
+    try:
+        subprocess.run(cmd, capture_output=True, timeout=120, check=True)
+        if dst.stat().st_size > _VIDEO_NOTE_MAX_BYTES:
+            dst.unlink(missing_ok=True)
+            return None
+        return str(dst)
+    except Exception as e:
+        logger.warning("video-note transcode failed for %s: %r", path, e)
+        try:
+            dst.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return None
 
 
 async def _send_attachment(client, message: Message, path):
@@ -280,32 +318,53 @@ async def _send_attachment(client, message: Message, path):
     """
     kind = _attachment_kind(str(path))
     note_meta: tuple[int, int] | None = None
+    send_path = path
     if kind == "video":
         # A square mp4 that fits the video-note limits goes out as a round
         # video note — the shape users expect when they ask for a circle video.
-        ok, dur, side = _probe_video_note(path)
+        ok, dur, side, pix_fmt = _probe_video_note(path)
         if ok:
-            kind = "video_note"
-            note_meta = (dur, side)
+            if side > _VIDEO_NOTE_MAX_SIDE or (pix_fmt and pix_fmt != "yuv420p"):
+                # Telegram stores a wider or non-yuv420p square but every client
+                # shows it as "unsupported" — re-encode into a safe square.
+                fixed = _transcode_video_note(path, side)
+                if fixed:
+                    send_path = fixed
+                    kind = "video_note"
+                    note_meta = (dur, _video_note_side(side))
+                else:
+                    logger.warning(
+                        "video-note transcode unavailable, sending %s as regular video",
+                        path)
+            else:
+                kind = "video_note"
+                note_meta = (dur, side)
     last_err: Exception | None = None
 
     async def _once():
         nonlocal last_err
         try:
-            return await _send_attachment_once(client, message, path, kind, note_meta)
+            return await _send_attachment_once(client, message, send_path, kind, note_meta)
         except Exception as e:  # keep the real reason for the failure report
             last_err = e
             raise
 
-    sent = await _run_with_retry(
-        _once,
-        limit=config.MESSAGE_RETRY_LIMIT,
-        base_delay=config.MESSAGE_RETRY_DELAY,
-        multiplier=1.0,
-        max_delay=config.MESSAGE_RETRY_DELAY,
-    )
+    try:
+        sent = await _run_with_retry(
+            _once,
+            limit=config.MESSAGE_RETRY_LIMIT,
+            base_delay=config.MESSAGE_RETRY_DELAY,
+            multiplier=1.0,
+            max_delay=config.MESSAGE_RETRY_DELAY,
+        )
+    finally:
+        if str(send_path) != str(path):
+            try:
+                Path(send_path).unlink(missing_ok=True)
+            except Exception:
+                pass
     if sent is None:  # every attempt failed
-        logger.warning("Attachment %s (kind=%s) failed to send: %r", path, kind, last_err)
+        logger.warning("Attachment %s (kind=%s) failed to send: %r", send_path, kind, last_err)
         return i18n.t("handlers.attachment_send_failed")
     return None
 

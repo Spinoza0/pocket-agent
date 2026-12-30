@@ -5,7 +5,8 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from unittest import mock
 
-from pocket_agent.reply import _attachment_kind, _probe_video_note, _send_attachment
+from pocket_agent.reply import (_attachment_kind, _probe_video_note, _send_attachment,
+                                 _transcode_video_note, _video_note_side)
 from pocket_agent.runner import extract_file_markers
 from pocket_agent.handlers import _resolve_attachment_path
 
@@ -131,10 +132,11 @@ class TestSendAttachment(unittest.TestCase):
         self.assertTrue(any("VOICE_MESSAGE_TOO_BIG" in m for m in cm.output))
 
 
-def _ffprobe_json(width: int, height: int, duration: str) -> str:
+def _ffprobe_json(width: int, height: int, duration: str,
+                   pix_fmt: str = "yuv420p") -> str:
     import json
     return json.dumps({
-        "streams": [{"width": width, "height": height}],
+        "streams": [{"width": width, "height": height, "pix_fmt": pix_fmt}],
         "format": {"duration": duration},
     })
 
@@ -151,25 +153,32 @@ class TestVideoNote(unittest.TestCase):
         msg.chat.id = 123
         return msg
 
-    def _probe_with(self, width, height, duration, size=1024):
+    def _probe_with(self, width, height, duration, size=1024, pix_fmt="yuv420p"):
         with TemporaryDirectory() as d:
             p = Path(d) / "a.mp4"
             p.write_bytes(b"x" * size)
-            fake = mock.Mock(stdout=_ffprobe_json(width, height, duration))
+            fake = mock.Mock(stdout=_ffprobe_json(width, height, duration, pix_fmt))
             with mock.patch("pocket_agent.reply.subprocess.run", return_value=fake):
                 return _probe_video_note(p)
 
     def test_square_short_is_compatible(self):
-        self.assertEqual(self._probe_with(512, 512, "12.0"), (True, 12, 512))
+        self.assertEqual(self._probe_with(512, 512, "12.0"),
+                         (True, 12, 512, "yuv420p"))
 
     def test_boundary_60s_ok(self):
-        self.assertEqual(self._probe_with(512, 512, "60.0"), (True, 60, 512))
+        self.assertEqual(self._probe_with(512, 512, "60.0"),
+                         (True, 60, 512, "yuv420p"))
 
     def test_not_square(self):
-        self.assertEqual(self._probe_with(640, 480, "12.0"), (False, 0, 0))
+        self.assertEqual(self._probe_with(640, 480, "12.0"), (False, 0, 0, ""))
 
     def test_too_long(self):
-        self.assertEqual(self._probe_with(512, 512, "90.0"), (False, 0, 0))
+        self.assertEqual(self._probe_with(512, 512, "90.0"), (False, 0, 0, ""))
+
+    def test_pix_fmt_returned(self):
+        self.assertEqual(
+            self._probe_with(720, 720, "14.0", pix_fmt="yuv444p"),
+            (True, 14, 720, "yuv444p"))
 
     def test_too_big_skips_ffprobe(self):
         with TemporaryDirectory() as d:
@@ -177,7 +186,7 @@ class TestVideoNote(unittest.TestCase):
             p.write_bytes(b"x" * (11 * 1024 * 1024))
             run = mock.Mock()
             with mock.patch("pocket_agent.reply.subprocess.run", run):
-                self.assertEqual(_probe_video_note(p), (False, 0, 0))
+                self.assertEqual(_probe_video_note(p), (False, 0, 0, ""))
             run.assert_not_called()
 
     def test_no_ffprobe_degrades_to_video(self):
@@ -186,17 +195,17 @@ class TestVideoNote(unittest.TestCase):
             p.write_bytes(b"x" * 1024)
             with mock.patch("pocket_agent.reply.subprocess.run",
                              side_effect=FileNotFoundError):
-                self.assertEqual(_probe_video_note(p), (False, 0, 0))
+                self.assertEqual(_probe_video_note(p), (False, 0, 0, ""))
 
     def test_missing_file_degrades_to_video(self):
         self.assertEqual(
             _probe_video_note(Path("/tmp/definitely-missing-video-note.mp4")),
-            (False, 0, 0))
+            (False, 0, 0, ""))
 
     def test_square_mp4_sent_as_video_note(self):
         client = mock.AsyncMock()
         with mock.patch("pocket_agent.reply._probe_video_note",
-                         return_value=(True, 12, 512)):
+                         return_value=(True, 12, 512, "yuv420p")):
             err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
         self.assertIsNone(err)
         client.send_video_note.assert_awaited_once_with(123, "/tmp/a.mp4",
@@ -206,7 +215,7 @@ class TestVideoNote(unittest.TestCase):
     def test_non_square_stays_regular_video(self):
         client = mock.AsyncMock()
         with mock.patch("pocket_agent.reply._probe_video_note",
-                         return_value=(False, 0, 0)):
+                         return_value=(False, 0, 0, "")):
             self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
         client.send_video.assert_awaited_once_with(123, "/tmp/a.mp4", caption="🤖")
         client.send_video_note.assert_not_awaited()
@@ -215,13 +224,87 @@ class TestVideoNote(unittest.TestCase):
         client = mock.AsyncMock()
         client.send_video_note = mock.AsyncMock(side_effect=RuntimeError("FILE_PART_MISSING"))
         with mock.patch("pocket_agent.reply._probe_video_note",
-                         return_value=(True, 12, 512)):
+                         return_value=(True, 12, 512, "yuv420p")):
             with self.assertLogs("pocket_agent", level="WARNING") as cm:
                 err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
         # The fallback video send succeeded — no error string for the user.
         self.assertIsNone(err)
         client.send_video.assert_awaited_once_with(123, "/tmp/a.mp4", caption="🤖")
         self.assertTrue(any("FILE_PART_MISSING" in m for m in cm.output))
+
+    def test_oversized_square_transcoded_to_640(self):
+        # 720×720 passes the old probe but Telegram stores it as "unsupported" —
+        # the send must re-encode down to 640 px and send the temp file.
+        client = mock.AsyncMock()
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(True, 14, 720, "yuv420p")), \
+             mock.patch("pocket_agent.reply._transcode_video_note",
+                         return_value="/tmp/a_vn640.mp4") as tr:
+            err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        self.assertIsNone(err)
+        tr.assert_called_once_with(Path("/tmp/a.mp4"), 720)
+        client.send_video_note.assert_awaited_once_with(123, "/tmp/a_vn640.mp4",
+                                                        duration=14, length=640)
+        client.send_video.assert_not_awaited()
+
+    def test_transcode_failure_keeps_regular_video(self):
+        client = mock.AsyncMock()
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(True, 14, 720, "yuv420p")), \
+             mock.patch("pocket_agent.reply._transcode_video_note",
+                         return_value=None):
+            err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        self.assertIsNone(err)
+        client.send_video.assert_awaited_once_with(123, "/tmp/a.mp4", caption="🤖")
+        client.send_video_note.assert_not_awaited()
+
+    def test_non_yuv420p_transcoded(self):
+        client = mock.AsyncMock()
+        with mock.patch("pocket_agent.reply._probe_video_note",
+                         return_value=(True, 14, 512, "yuv444p")), \
+             mock.patch("pocket_agent.reply._transcode_video_note",
+                         return_value="/tmp/a_vn512.mp4") as tr:
+            err = self._run(_send_attachment(client, self._message(), Path("/tmp/a.mp4")))
+        self.assertIsNone(err)
+        tr.assert_called_once_with(Path("/tmp/a.mp4"), 512)
+        client.send_video_note.assert_awaited_once_with(123, "/tmp/a_vn512.mp4",
+                                                        duration=14, length=512)
+
+    def test_transcode_temp_file_removed_after_send(self):
+        client = mock.AsyncMock()
+        with TemporaryDirectory() as d:
+            src = Path(d) / "a.mp4"
+            src.write_bytes(b"x" * 1024)
+            tmp = Path(d) / "a_vn640.mp4"
+            tmp.write_bytes(b"y" * 2048)
+            with mock.patch("pocket_agent.reply._probe_video_note",
+                             return_value=(True, 14, 720, "yuv420p")), \
+                 mock.patch("pocket_agent.reply._transcode_video_note",
+                             return_value=str(tmp)):
+                err = self._run(_send_attachment(client, self._message(), src))
+            self.assertIsNone(err)
+            self.assertFalse(tmp.exists())
+
+    def test_transcode_command_scales_and_forces_yuv420p(self):
+        with TemporaryDirectory() as d:
+            src = Path(d) / "a.mp4"
+            src.write_bytes(b"x" * 1024)
+            dst = Path(d) / "a_vn640.mp4"
+            dst.write_bytes(b"y" * 1024)
+            run = mock.Mock()
+            with mock.patch("pocket_agent.reply.subprocess.run", run):
+                out = _transcode_video_note(src, 720)
+        self.assertEqual(out, str(dst))
+        cmd = run.call_args[0][0]
+        self.assertIn("scale=640:640", cmd)
+        self.assertIn("yuv420p", cmd)
+        self.assertEqual(cmd[-1], str(dst))
+
+    def test_video_note_side_capped_and_even(self):
+        self.assertEqual(_video_note_side(1920), 640)
+        self.assertEqual(_video_note_side(721), 640)
+        self.assertEqual(_video_note_side(511), 510)
+        self.assertEqual(_video_note_side(480), 480)
 
 
 class TestResolveAttachmentPath(unittest.TestCase):
