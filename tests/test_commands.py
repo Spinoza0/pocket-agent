@@ -12,7 +12,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from pocket_agent import commands, i18n  # noqa: E402
+from pocket_agent import commands, config, i18n  # noqa: E402
 from pocket_agent.commands import on_command  # noqa: E402
 
 
@@ -123,6 +123,11 @@ class TestOnCommand(unittest.TestCase):
         self.reply.assert_called_once()
         text = self.reply.call_args.args[1]
         self.assertIn("sess1", text)
+        # The current journal verbosity is shown, with the live-change hint.
+        # Locale-independent: compare against the rendered line itself (the
+        # test machine may run with BOT_LANG=ru from the real config.env).
+        expected = i18n.t("cmd.status_log_level", level=config.LOG_LEVEL)
+        self.assertIn(expected, text)
         # /status shows the active project masked: the real path is hidden and
         # only the project name is kept (show_name=True).
         kwargs = self.reply.call_args.kwargs
