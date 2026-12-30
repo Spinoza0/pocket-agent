@@ -83,7 +83,7 @@ async def download_media_with_retry(client, message, path):
     On a media-session connect failure (the session timed out reaching STARTED,
     usually a network/proxy hiccup on a lazy first download) the dead session is
     dropped so the next attempt reconnects. Short fixed pause between attempts.
-    A silent hang (no exception — MTProto can stall without reporting) is cut by
+    A silent hang (no exception — MTProto can stall without reporting) is stopped by
     DOWNLOAD_TIMEOUT_SECONDS per attempt, so the retries still get their chance.
     Returns None on success, else the last exception (for the failure message).
     """

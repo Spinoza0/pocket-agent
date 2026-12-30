@@ -1,7 +1,7 @@
 """Unit tests for the wall-clock ceiling on agent runs.
 
-AGENT_TIMEOUT_SECONDS cuts a STALLED run (no output for the window);
-AGENT_MAX_RUN_SECONDS cuts a run that keeps writing forever (retry loop,
+AGENT_TIMEOUT_SECONDS stops a STALLED run (no output for the window);
+AGENT_MAX_RUN_SECONDS stops a run that keeps writing forever (retry loop,
 toolchain loop). runner._pick_wait decides which limit fires — pure logic,
 tested here. The end-to-end case uses a real subprocess that keeps writing,
 so the idle limit can never fire — only the cap can.
@@ -70,7 +70,7 @@ class TestPickWait(unittest.TestCase):
 
 
 class TestCapEndToEnd(unittest.TestCase):
-    """A run that keeps writing output must be cut by the wall-clock cap."""
+    """A run that keeps writing output must be stopped by the wall-clock cap."""
 
     def test_cap_kills_chatty_run(self):
         async def scenario():

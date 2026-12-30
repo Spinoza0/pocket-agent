@@ -118,7 +118,7 @@ Optional:
 - `ATTACH_MAX_AGE_HOURS` — background cleanup: delete files in `.pocket_agent_attach` older than this many **hours**. The sweep runs at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours, over **every** project under `PROJECTS_ROOT` and `SANDBOX_ROOT` (all users), deleting by file age (mtime). `0` or empty — disabled. Default `24`.
 - `ATTACH_CLEANUP_MODE` — where the background sweep deletes the old attachments: `trash` (default, same as `DELETE_MODE`) or `permanent` (frees disk space at once). **Independent** of `DELETE_MODE` (which governs the manual `/clearattach`).
 - `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600. Fires only when the agent produces NO output (a stalled process).
-- `AGENT_MAX_RUN_SECONDS` — hard wall-clock ceiling on one agent run (sec), regardless of output: cuts a run that keeps writing forever. 0 = no limit. Default 3600.
+- `AGENT_MAX_RUN_SECONDS` — hard wall-clock ceiling on one agent run (sec), regardless of output: stops a run that keeps writing forever. 0 = no limit. Default 3600.
 - `DOWNLOAD_TIMEOUT_SECONDS` — per-attempt ceiling on a Telegram media download (sec): MTProto can hang silently, with no exception for the retry loop to catch. 0 = no limit. Default 120.
 - `RETRY_LIMIT` — how many retries (including the first attempt) are made on a Telegram connection failure, message send, or agent call before giving up. Default `5`.
 - `RETRY_BASE_DELAY` / `RETRY_MAX_DELAY` / `RETRY_MULTIPLIER` — the shared pause scheme between retries: start pause (sec), cap (sec, default 300 = 5 min) and growth multiplier. Pause after the n-th failure — `base * multiplier^(n-1)` up to the cap.
@@ -216,14 +216,14 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/new <name>` | Create and activate a project |
 | `/status` | Current project / path / session / active-task counter |
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
-| `/kill` | Kill the bot's stuck agent runs right now (usually not needed — hangs are cut automatically, see below) |
+| `/kill` | Kill the bot's stuck agent runs right now (usually not needed — hung runs are stopped automatically, see below) |
 | `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session in the current context (other chats keep theirs; the next message starts a new one) |
 | `/clear all` | Reset EVERY project under the current root: attachments + the bot's agent sessions (TUI/terminal sessions untouched); no agent call |
 | `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
 | `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |
 
-**Hung runs are cut automatically — `/kill` is rarely needed.** No agent output for `AGENT_TIMEOUT_SECONDS` (default 10 min) kills the run; a run that keeps writing forever is cut at the `AGENT_MAX_RUN_SECONDS` wall-clock cap (default 60 min); a silent Telegram download hang is cut per attempt (`DOWNLOAD_TIMEOUT_SECONDS`). The chat always receives a report. A message arriving while the chat is busy is queued, and its indicator says "in queue" instead of "working". `/kill` remains only as a manual "kill now without waiting".
+**Hung runs are stopped automatically — `/kill` is rarely needed.** No agent output for `AGENT_TIMEOUT_SECONDS` (default 10 min) kills the run; a run that keeps writing forever is stopped at the `AGENT_MAX_RUN_SECONDS` wall-clock cap (default 60 min); a silent Telegram download hang is stopped per attempt (`DOWNLOAD_TIMEOUT_SECONDS`). The chat always receives a report. A message arriving while the chat is busy is queued, and its indicator says "in queue" instead of "working". `/kill` remains only as a manual "kill now without waiting".
 
 A plain message in the chat → launches the agent in the active project. An attachment → is downloaded and sent to the agent with a caption-prompt (or without it). Each type — a separate handler (`on_photo` / `on_video` / `on_video_note` / `on_audio` / `on_document` / `on_sticker`), the file extension matched to the type (for photos — by content, for the rest — by name/mime). A video-note (`video_note`) is treated as a video, a sticker — as an image. A poll/geo/contact (no file, but there is data) is passed to the agent as a textual description. If the attachment type isn't recognized at all — the bot replies "Can't process: <type>".
 
