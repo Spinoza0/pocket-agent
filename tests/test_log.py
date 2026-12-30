@@ -16,9 +16,9 @@ from pocket_agent import log
 class TestParseLogLevel(unittest.TestCase):
     """parse_log_level: the --log[=level] flag -> journal verbosity."""
 
-    def test_no_flag_is_default(self):
-        self.assertEqual(log.parse_log_level(["python", "-m", "pocket_agent"]),
-                         log._DEFAULT_LEVEL)
+    def test_no_flag_is_none(self):
+        # No flag -> None: the caller falls back to config.LOG_LEVEL.
+        self.assertIsNone(log.parse_log_level(["python", "-m", "pocket_agent"]))
 
     def test_bare_flag_is_default(self):
         self.assertEqual(log.parse_log_level(["--log"]), log._DEFAULT_LEVEL)
@@ -84,6 +84,30 @@ class TestLogLine(unittest.TestCase):
         finally:
             sys.stderr = saved
         self.assertEqual(buf.getvalue(), "hello\n")
+
+
+class TestLevelByName(unittest.TestCase):
+    """level_by_name / apply_level: the single LOG_LEVEL source and the live
+    /config apply (no restart)."""
+
+    def test_level_by_name(self):
+        self.assertEqual(log.level_by_name("debug"), logging.DEBUG)
+        self.assertEqual(log.level_by_name("WARNING"), logging.WARNING)
+        self.assertEqual(log.level_by_name("warn"), logging.WARNING)
+        self.assertIsNone(log.level_by_name("bogus"))
+        self.assertIsNone(log.level_by_name(""))
+
+    def test_apply_level_changes_root_live(self):
+        root = logging.getLogger()
+        saved = root.level
+        try:
+            self.assertTrue(log.apply_level("debug"))
+            self.assertEqual(root.level, logging.DEBUG)
+            # An unknown name changes nothing and reports False.
+            self.assertFalse(log.apply_level("bogus"))
+            self.assertEqual(root.level, logging.DEBUG)
+        finally:
+            root.setLevel(saved)
 
 
 class TestParseNoProxy(unittest.TestCase):

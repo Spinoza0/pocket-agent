@@ -17,6 +17,7 @@ class TestConfigEditable(unittest.TestCase):
         self.assertTrue(config.is_config_key_editable("AGENT_GENDER"))
         self.assertTrue(config.is_config_key_editable("SANDBOX_COMMAND"))
         self.assertTrue(config.is_config_key_editable("AUTH_CODE_MODE"))
+        self.assertTrue(config.is_config_key_editable("LOG_LEVEL"))
 
     def test_case_insensitive(self):
         self.assertTrue(config.is_config_key_editable("bot_lang"))
@@ -97,6 +98,28 @@ class TestHandleConfig(unittest.IsolatedAsyncioTestCase):
         await commands._handle_config(object(), ["/config", "AUTH_CODE_MODE=email"])
         self.assertEqual(config.AUTH_CODE_MODE, before)
         self.assertTrue(any("auto" in r and "sms" in r and "call" in r for r in self.captured))
+
+    async def test_log_level_changes_live(self):
+        import logging as _logging
+        root = _logging.getLogger()
+        saved = root.level
+        try:
+            await commands._handle_config(object(), ["/config", "LOG_LEVEL=debug"])
+            self.assertEqual(config.LOG_LEVEL, "debug")
+            # Applied live — the journal's verbosity changes without a restart.
+            self.assertEqual(root.level, _logging.DEBUG)
+            self.assertIn("LOG_LEVEL=debug", Path(self._cfg.name).read_text())
+            self.assertTrue(any("LOG_LEVEL = debug" in r for r in self.captured))
+        finally:
+            root.setLevel(saved)
+            config.LOG_LEVEL = "warning"
+
+    async def test_log_level_invalid(self):
+        # A bad value leaves the setting unchanged and lists the allowed ones.
+        before = config.LOG_LEVEL
+        await commands._handle_config(object(), ["/config", "LOG_LEVEL=verbose"])
+        self.assertEqual(config.LOG_LEVEL, before)
+        self.assertTrue(any("warning" in r and "debug" in r for r in self.captured))
 
 
 if __name__ == "__main__":
