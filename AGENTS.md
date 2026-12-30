@@ -281,12 +281,20 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   `clear_project_sessions` (a backend that can't reset sessions per-project is
   a deliberate no-op there, like `handle_clear` returning `None`), no changes
   in handlers/commands.
-- Session continuation is per-chat: each Telegram chat continues the session
-  stored in `state.json` (`UserState.chat_sessions`, chat_id → session id); a
-  chat without a stored session starts a new one, and `/clear`, `/switch`,
-  `/new` forget that chat's session. Bot-started sessions stay visible in the
-  agent's TUI; TUI-started sessions are NOT picked up automatically. The two
+- Session continuation is per (chat, context): each Telegram chat continues the
+  session stored in `state.json` (`UserState.chat_sessions`, keyed by
+  `sessions.session_key(chat_id, sandbox)` — plain `chat_id` for regular runs,
+  `"<chat_id>:sandbox"` for @helpbot runs), so a sandbox question never resumes
+  the chat's regular conversation and vice versa; a chat+context without a
+  stored session starts a new one, and `/clear`, `/switch`, `/new` forget that
+  chat's session in the CURRENT context. Bot-started sessions stay visible in
+  the agent's TUI; TUI-started sessions are NOT picked up automatically. The two
   agents do NOT share sessions — only the project's files.
+- Per-chat run serialization: `_run_and_reply` holds a per-chat `asyncio.Lock`
+  (`handlers._chat_locks`) for the whole agent run. Two messages arriving in
+  one chat before the first run finishes used to resume-merge into the same
+  session — one answer for both questions, the first left unanswered (issue
+  seen 2026-12-30). The second run now waits; different chats stay parallel.
 - opencode specifics: `run --format json --auto` (no terminal — permissions
   must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
   `--file`; no system-prompt flag — the system parts are prepended to the user

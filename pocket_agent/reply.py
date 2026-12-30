@@ -25,30 +25,37 @@ _BOT_EMOJI = "🤖"
 # time, used by the anti-loop filter (on_all_message): an incoming outgoing
 # message whose id is here is the bot's own answer — not a request from the owner
 # (who shares the same account in a userbot), so we must not process it.
-# A TTL discards stale ids so the dict doesn't grow forever.
-_BOT_SENT: "dict[int, float]" = {}
+# Key: (chat_id, message_id) — Telegram message ids are unique PER CHAT, so a
+# bare id would let chat A's bot message match chat B's incoming message and
+# silently swallow it. A TTL discards stale keys so the dict doesn't grow forever.
+_BOT_SENT: "dict[tuple[int, int], float]" = {}
 _SENT_TTL = 3600.0  # drop ids older than an hour
 
 
 def register_sent(message: Message) -> None:
-    """Remember an id of a message the bot just sent (for the anti-loop filter)."""
+    """Remember the id of a message the bot just sent (for the anti-loop filter)."""
     mid = getattr(message, "id", None)
-    if mid is not None:
+    cid = getattr(getattr(message, "chat", None), "id", None)
+    if mid is not None and cid is not None:
         _prune_sent()
-        _BOT_SENT[mid] = time.time()
+        _BOT_SENT[(cid, mid)] = time.time()
 
 
 def _prune_sent() -> None:
     """Drop ids older than _SENT_TTL (called on each register, keeps the dict small)."""
     now = time.time()
-    stale = [i for i, ts in _BOT_SENT.items() if now - ts > _SENT_TTL]
-    for i in stale:
-        _BOT_SENT.pop(i, None)
+    stale = [k for k, ts in _BOT_SENT.items() if now - ts > _SENT_TTL]
+    for k in stale:
+        _BOT_SENT.pop(k, None)
 
 
 def is_bot_message(message: Message) -> bool:
-    """Whether a message was sent by the bot itself (its id is in the register)."""
-    return getattr(message, "id", None) in _BOT_SENT
+    """Whether a message was sent by the bot itself (its (chat, id) is in the register)."""
+    mid = getattr(message, "id", None)
+    cid = getattr(getattr(message, "chat", None), "id", None)
+    if mid is None or cid is None:
+        return False
+    return (cid, mid) in _BOT_SENT
 
 
 # Duplicate-delivery guard: Telegram may redeliver the same update after a

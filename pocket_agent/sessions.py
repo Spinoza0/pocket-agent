@@ -4,8 +4,9 @@ For each telegram user_id the bot stores a state: the active working directory
 (project_root) and, separately, the sandbox directory (sandbox_project_root).
 The state is serialized to state.json so it survives a bot restart. The agent
 session itself lives in the agent's own storage (see backends.py); here we only
-keep, per chat, the id of the agent session that chat continues (chat_sessions)
-so two chats never share one conversation.
+keep, per chat AND context, the id of the agent session that chat continues
+(chat_sessions) so two chats never share one conversation, and a chat's sandbox
+(@helpbot) runs never mix with its regular conversation.
 """
 
 from __future__ import annotations
@@ -20,6 +21,17 @@ from typing import Dict, Optional
 from . import config
 
 
+def session_key(chat_id: int, sandbox: bool = False) -> str:
+    """Key of the agent session a message continues: per (chat, context).
+
+    Sandbox (@helpbot) runs work in a different directory but must NOT resume
+    the chat's regular conversation (and vice versa) — they get a separate key.
+    Legacy keys without the suffix belong to the regular context.
+    """
+    base = str(chat_id)
+    return f"{base}:sandbox" if sandbox else base
+
+
 @dataclass
 class UserState:
     user_id: int
@@ -28,8 +40,9 @@ class UserState:
     sandbox_project_root: str = ""    # sandbox (SANDBOX_ROOT)
     sandbox_project_name: str = ""
     last_cwd: str = ""
-    # chat_id (as str) -> agent session id that this chat continues. Per chat so
-    # a conversation never leaks into another chat's run.
+    # (chat_id, context) -> agent session id that this chat+context continues
+    # (see session_key): per chat AND per sandbox/regular context, so neither
+    # two chats nor two contexts share one conversation.
     chat_sessions: Dict[str, str] = field(default_factory=dict)
     updated_at: float = field(default_factory=time.time)
 

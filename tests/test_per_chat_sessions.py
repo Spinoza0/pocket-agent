@@ -1,9 +1,12 @@
-"""Unit tests for per-chat agent sessions.
+"""Unit tests for per-chat agent sessions and per-chat run serialization.
 
 Each chat must continue only its own conversation: the session id is stored in
 the user state under the chat id (UserState.chat_sessions); a chat without a
 stored session starts a new one, later messages in the same chat resume it,
 another chat gets its own session, and /clear forgets the chat's session.
+Sandbox (@helpbot) runs get a SEPARATE session per chat (key "chat:sandbox").
+Two messages in one chat run sequentially (per-chat lock) so parallel runs
+cannot resume-merge into a single session.
 """
 
 import asyncio
@@ -18,7 +21,7 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from pocket_agent import handlers  # noqa: E402
 from pocket_agent.backends import AgentResult  # noqa: E402
-from pocket_agent.sessions import UserState  # noqa: E402
+from pocket_agent.sessions import UserState, session_key  # noqa: E402
 
 
 SM = SimpleNamespace
@@ -39,8 +42,19 @@ class TestUserStateChatSessions(unittest.TestCase):
         self.assertEqual(UserState.from_dict({"user_id": 1}).chat_sessions, {})
 
 
+class TestSessionKey(unittest.TestCase):
+    def test_regular_key_is_plain_chat_id(self):
+        self.assertEqual(session_key(123, False), "123")
+
+    def test_sandbox_key_has_suffix(self):
+        self.assertEqual(session_key(123, True), "123:sandbox")
+
+    def test_contexts_never_collide(self):
+        self.assertNotEqual(session_key(123, False), session_key(123, True))
+
+
 class TestPerChatSessionRouting(unittest.TestCase):
-    def _run(self, st, chat_id, prompt="hi", session_id=None):
+    def _run(self, st, chat_id, prompt="hi", session_id=None, sandbox=False):
         if session_id is None:
             session_id = "sess-" + str(chat_id)
         run_mock = AsyncMock(return_value=AgentResult(text="ok", session_id=session_id))
@@ -51,7 +65,8 @@ class TestPerChatSessionRouting(unittest.TestCase):
              patch.object(handlers, "_send_result_attachments", AsyncMock()), \
              patch.object(handlers, "store"):
             asyncio.run(handlers._run_and_reply(
-                SM(delete_messages=AsyncMock()), _msg(chat_id), st, prompt, []))
+                SM(delete_messages=AsyncMock()), _msg(chat_id), st, prompt, [],
+                sandbox=sandbox))
         return run_mock
 
     def test_first_request_starts_new_session_then_saves_it(self):
@@ -75,6 +90,88 @@ class TestPerChatSessionRouting(unittest.TestCase):
         st = UserState(user_id=1, chat_sessions={"99": "sess-99"})
         self._run(st, 99, prompt="/clear", session_id="")
         self.assertEqual(st.chat_sessions, {})
+
+    def test_sandbox_run_does_not_resume_regular_session(self):
+        # Same chat, sandbox context: the regular conversation must NOT leak
+        # into the sandbox run, and the sandbox session is stored separately.
+        st = UserState(user_id=1, chat_sessions={"99": "sess-regular"})
+        run = self._run(st, 99, sandbox=True)
+        self.assertIsNone(run.call_args.kwargs["resume_session_id"])
+        self.assertEqual(st.chat_sessions,
+                         {"99": "sess-regular", "99:sandbox": "sess-99"})
+
+    def test_regular_run_after_sandbox_keeps_its_session(self):
+        st = UserState(user_id=1, chat_sessions={"99": "sess-regular",
+                                                 "99:sandbox": "sess-sb"})
+        run = self._run(st, 99, sandbox=False)
+        self.assertEqual(run.call_args.kwargs["resume_session_id"], "sess-regular")
+
+
+class TestChatRunLock(unittest.TestCase):
+    def setUp(self):
+        handlers._chat_locks.clear()
+
+    def test_same_key_same_lock_different_keys_different_locks(self):
+        a = handlers._chat_lock("99")
+        self.assertIs(handlers._chat_lock("99"), a)
+        self.assertIsNot(handlers._chat_lock("100"), a)
+        self.assertIsNot(handlers._chat_lock("99:sandbox"), a)
+
+    def test_same_chat_runs_serialize(self):
+        # Two messages in one chat must not run in parallel: with the lock the
+        # second run starts only after the first finished.
+        order = []
+
+        async def slow_run(*args, **kwargs):
+            order.append("start")
+            await asyncio.sleep(0.02)
+            order.append("end")
+            return AgentResult(text="ok", session_id="sess-99")
+
+        st = UserState(user_id=1)
+        msg = _msg(99)
+        client = SM(delete_messages=AsyncMock())
+        with patch.object(handlers, "run_agent", slow_run), \
+             patch.object(handlers, "_reply",
+                          AsyncMock(return_value=SM(chat=SM(id=99), id=7))), \
+             patch.object(handlers, "_send_split", AsyncMock(return_value=None)), \
+             patch.object(handlers, "_send_result_attachments", AsyncMock()), \
+             patch.object(handlers, "store"):
+            async def both():
+                await asyncio.gather(
+                    handlers._run_and_reply(client, msg, st, "first", []),
+                    handlers._run_and_reply(client, msg, st, "second", []))
+            asyncio.run(both())
+        self.assertEqual(order, ["start", "end", "start", "end"])
+
+    def test_different_chat_runs_stay_parallel(self):
+        # Different chats have different locks — they must not block each other.
+        order = []
+
+        async def slow_run(*args, **kwargs):
+            order.append("start")
+            await asyncio.sleep(0.02)
+            order.append("end")
+            return AgentResult(text="ok", session_id="s")
+
+        st = UserState(user_id=1)
+        msg_a, msg_b = _msg(99), _msg(100)
+        client = SM(delete_messages=AsyncMock())
+        with patch.object(handlers, "run_agent", slow_run), \
+             patch.object(handlers, "_reply",
+                          AsyncMock(return_value=SM(chat=SM(id=99), id=7))), \
+             patch.object(handlers, "_send_split", AsyncMock(return_value=None)), \
+             patch.object(handlers, "_send_result_attachments", AsyncMock()), \
+             patch.object(handlers, "store"):
+            async def both():
+                await asyncio.gather(
+                    handlers._run_and_reply(client, msg_a, st, "first", []),
+                    handlers._run_and_reply(client, msg_b, st, "second", []))
+            asyncio.run(both())
+        starts = [i for i, p in enumerate(order) if p == "start"]
+        # Both runs started before the first one ended (true parallelism).
+        self.assertEqual(len(starts), 2)
+        self.assertLess(starts[1], order.index("end"))
 
 
 class TestAttachmentPromptRule(unittest.TestCase):
