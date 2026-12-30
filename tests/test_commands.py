@@ -158,6 +158,23 @@ class TestOnCommand(unittest.TestCase):
         self._run("/clearattach")
         self.clear_mock.assert_called_once()
 
+    def test_clear_all_routes(self):
+        # "/clear all" is a bot command: it must reach _clear_all, not the
+        # attachment cleaner and not a hint.
+        with patch.object(commands, "_clear_all", AsyncMock(return_value=None)) as ca:
+            self._run("/clear all")
+        ca.assert_called_once()
+        self.clear_mock.assert_not_called()
+        self.reply.assert_not_called()
+
+    def test_clear_plain_gets_hint(self):
+        # A plain "/clear" reaching on_command (caption commands, sandbox
+        # fallbacks) gets the hint — the regular route sends it to the agent.
+        self._run("/clear")
+        self.reply.assert_called_once()
+        self.assertEqual(self.reply.call_args.args[1],
+                         i18n.t("cmd.clear_hint"))
+
     def test_attachsize_routes(self):
         self._run("/attachsize")
         self.size_mock.assert_called_once()
@@ -165,6 +182,74 @@ class TestOnCommand(unittest.TestCase):
     def test_unknown_command_silent(self):
         self._run("/nope")
         self.reply.assert_not_called()
+
+
+class TestClearAll(unittest.TestCase):
+    """'/clear all': delete the bot's sessions + every attachment folder."""
+
+    def setUp(self):
+        self._store = patch.object(commands, "store")
+        self.store = self._store.start()
+        self.addCleanup(self._store.stop)
+        self._reply = patch.object(commands, "_reply", AsyncMock(return_value=None))
+        self.reply = self._reply.start()
+        self.addCleanup(self._reply.stop)
+        self._cps = patch.object(commands.backends, "clear_project_sessions",
+                                  side_effect=lambda p, sids: (set(), []))
+        self.cps = self._cps.start()
+        self.addCleanup(self._cps.stop)
+        self._delete = patch.object(commands, "_delete_path")
+        self.delete = self._delete.start()
+        self.addCleanup(self._delete.stop)
+
+    def _run(self, text, root):
+        st = MagicMock()
+        st.get_active_root.return_value = str(root / "p1")
+        st.active_name.return_value = "p1"
+        st.chat_sessions = {"1": "ses_a"}
+        self.store.get_or_init.return_value = st
+        self.store.get.return_value = st
+        self.store.all_chat_session_ids.return_value = {"ses_a"}
+        self.store.list_projects.return_value = sorted(
+            p for p in root.iterdir() if p.is_dir())
+        with patch.object(commands.config, "PROJECTS_ROOT", root), \
+             patch.object(commands.config, "SANDBOX_ROOT", root), \
+             patch.object(commands.config, "DELETE_MODE", "permanent"):
+            asyncio.run(on_command(SimpleNamespace(), _FakeMsg(text), text))
+
+    def test_clear_all_deletes_sessions_and_attachments(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p1" / ".pocket_agent_attach").mkdir(parents=True)
+            (root / "p1" / ".pocket_agent_attach" / "a.bin").write_bytes(b"x" * 10)
+            (root / "p2").mkdir()
+
+            def cps(p, sids):
+                # p1 holds the bot's session; p2 has none.
+                if p.name == "p1":
+                    return {"ses_a"}, []
+                return set(), []
+
+            with patch.object(commands.backends, "clear_project_sessions",
+                              side_effect=cps) as cps_mock:
+                self._run("/clear all", root)
+            self.assertEqual(cps_mock.call_count, 2)
+            self.store.prune_chat_sessions.assert_called_once_with({"ses_a"})
+            self.assertEqual(self.delete.call_count, 1)  # p1's attachment dir
+            text = self.reply.call_args.args[1]
+            self.assertIn("p1", text)  # cleaned attachment project is named
+            self.assertNotIn("p2", text)  # p2 had neither sessions nor files
+
+    def test_clear_all_without_anything(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "p1").mkdir()
+            self.store.all_chat_session_ids.return_value = set()
+            self._run("/clear all", root)
+            self.assertEqual(self.reply.call_args.args[1],
+                             i18n.t("cmd.clear_all_none"))
+            self.store.prune_chat_sessions.assert_not_called()
+            self.delete.assert_not_called()
 
 
 class TestAttachAll(unittest.TestCase):

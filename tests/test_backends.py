@@ -344,5 +344,99 @@ class TestHandleClear(unittest.TestCase):
             self.assertIsNone(handle_clear("do something", Path("/tmp")))
 
 
+class TestClearProjectSessions(unittest.TestCase):
+    """/clear all: clear_project_sessions deletes ONLY the bot's sessions."""
+
+    @staticmethod
+    def _proc(stdout="[]", returncode=0):
+        from unittest.mock import MagicMock
+        p = MagicMock()
+        p.returncode = returncode
+        p.stdout = stdout
+        return p
+
+    def test_opencode_deletes_only_bot_sessions(self):
+        # The project holds 3 sessions; the bot stored 2 of them (+ one stale
+        # id that is not in the project). The TUI session must survive.
+        from pocket_agent.backends import clear_project_sessions
+        stdout = '[{"id":"ses_a"},{"id":"ses_tui"},{"id":"ses_b"}]'
+        calls = []
+
+        def fake_run(cmd, **kw):
+            calls.append(cmd)
+            if "list" in cmd:
+                return self._proc(stdout=stdout)
+            return self._proc()
+
+        with patch.object(config, "AGENT_BACKEND", "opencode"), \
+             patch.object(config, "AGENT_COMMAND", "opencode"), \
+             patch("pocket_agent.backends.subprocess.run", side_effect=fake_run):
+            deleted, errors = clear_project_sessions(
+                Path("/tmp/proj"), {"ses_a", "ses_b", "ses_x"})
+        self.assertEqual(deleted, {"ses_a", "ses_b"})
+        self.assertEqual(errors, [])
+        deletes = [c for c in calls if "delete" in c]
+        self.assertEqual(len(deletes), 2)
+        joined = " ".join(map(str, deletes))
+        self.assertNotIn("ses_tui", joined)
+        self.assertNotIn("ses_x", joined)
+
+    def test_opencode_empty_bot_sids_makes_no_calls(self):
+        from pocket_agent.backends import clear_project_sessions
+        with patch.object(config, "AGENT_BACKEND", "opencode"), \
+             patch.object(config, "AGENT_COMMAND", "opencode"), \
+             patch("pocket_agent.backends.subprocess.run") as mocked:
+            deleted, errors = clear_project_sessions(Path("/tmp/proj"), set())
+        self.assertEqual(deleted, set())
+        self.assertEqual(errors, [])
+        mocked.assert_not_called()
+
+    def test_opencode_delete_failure_is_recorded_not_raised(self):
+        from pocket_agent.backends import clear_project_sessions
+
+        def fake_run(cmd, **kw):
+            if "list" in cmd:
+                return self._proc(stdout='[{"id":"ses_a"}]')
+            return self._proc(returncode=1)
+
+        with patch.object(config, "AGENT_BACKEND", "opencode"), \
+             patch.object(config, "AGENT_COMMAND", "opencode"), \
+             patch("pocket_agent.backends.subprocess.run", side_effect=fake_run):
+            deleted, errors = clear_project_sessions(
+                Path("/tmp/proj"), {"ses_a"})
+        self.assertEqual(deleted, set())
+        self.assertTrue(errors)
+
+    def test_claude_deletes_only_the_matching_transcript(self):
+        import tempfile
+        from pocket_agent.backends import clear_project_sessions, _claude_session_file
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp) / "proj"
+            with patch.object(Path, "home", return_value=Path(tmp)), \
+                 patch.object(config, "AGENT_BACKEND", "claude"), \
+                 patch.object(config, "DELETE_MODE", "permanent"):
+                bot_file = _claude_session_file(cwd, "ses_a")
+                tui_file = _claude_session_file(cwd, "ses_tui")
+                bot_file.parent.mkdir(parents=True, exist_ok=True)
+                bot_file.write_text("x")
+                tui_file.write_text("x")
+                deleted, errors = clear_project_sessions(
+                    cwd, {"ses_a", "ses_missing"})
+            self.assertEqual(deleted, {"ses_a"})
+            self.assertEqual(errors, [])
+            self.assertFalse(bot_file.exists())
+            self.assertTrue(tui_file.exists())
+
+    def test_unknown_backend_is_a_noop(self):
+        from pocket_agent.backends import clear_project_sessions
+        with patch.object(config, "AGENT_BACKEND", "codex"), \
+             patch("pocket_agent.backends.subprocess.run") as mocked:
+            deleted, errors = clear_project_sessions(
+                Path("/tmp/proj"), {"ses_a"})
+        self.assertEqual(deleted, set())
+        self.assertEqual(errors, [])
+        mocked.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

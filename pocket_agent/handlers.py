@@ -79,9 +79,13 @@ async def on_sandbox(client, message: Message):
     # The remainder starts with '/' — it's a bot command (or /clear for the agent).
     # An attachment is irrelevant for a command. We work in the sandbox context (sandbox=True).
     if rest.strip().startswith("/"):
-        cmd = rest.strip().split()[0].lower()
-        if cmd == "/clear":
-            # /clear — not a bot command but a prompt for the agent (it resets the context itself).
+        parts = rest.strip().split()
+        cmd = parts[0].lower()
+        if cmd == "/clear" and not (len(parts) > 1 and parts[1].lower() == "all"):
+            # /clear — not a bot command but a prompt for the agent (it resets
+            # the context itself); "/clear all" — a bot command (root-wide
+            # reset without an agent call), routed to on_command like the
+            # regular mode does.
             await on_chat(client, message, rest.strip(), sandbox=True)
         else:
             await on_command(client, message, rest.strip(), sandbox=True)
@@ -185,9 +189,15 @@ async def on_all_message(client, message: Message):
     # Therefore we send it to on_chat, not on_command.
     # IMPORTANT: compare EXACTLY (cmd == "/clear"), not startswith("/clear"),
     # otherwise it clashes with /clearattach (it also starts with /clear).
-    first = text.split()[0].lower() if text.split() else ""
+    # Exception: "/clear all" — a bot command (root-wide reset, no agent
+    # call), routed to on_command like /clearattach all.
+    parts = text.split()
+    first = parts[0].lower() if parts else ""
     if first == "/clear":
-        await on_chat(client, message, text)
+        if len(parts) > 1 and parts[1].lower() == "all":
+            await on_command(client, message, text)
+        else:
+            await on_chat(client, message, text)
         return
     if text.startswith("/"):
         await on_command(client, message, text)
