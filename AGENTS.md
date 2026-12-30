@@ -439,12 +439,18 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   (`handlers._resolve_attachment_path`).
 - **Video notes**: `_send_attachment` upgrades the kind `video` → `video_note`
   when `_probe_video_note` (ffprobe; optional — without it every video takes the
-  regular path) says the mp4 is square, ≤60 s and ≤10 MB (Telegram's video-note
-  limits). `send_video_note` carries no caption (Telegram has no caption field
-  for video notes — the 🤖 marker stays in the accompanying text reply). If the
-  video-note send fails, the file falls back to regular `send_video` with a
-  warning, so nothing is lost. `ATTACHMENT_SYSTEM_PROMPT` carries a short hint
-  so the agent produces a square short mp4 when asked for a video note.
+  regular path) says the mp4 is square, ≤60 s, ≤10 MB and ≤640 px per side
+  (Telegram's video-note limits — a wider upload is stored, but every client
+  shows it as `MessageMediaUnsupported`). A square that is wider than 640 px or
+  not yuv420p is re-encoded first by `_transcode_video_note` (ffmpeg: scale
+  down to `_video_note_side()` px, force yuv420p/libx264; temp file next to the
+  source, removed after the send); if the transcode fails the regular-video
+  path is kept. `send_video_note` carries no caption (Telegram has no caption
+  field for video notes — the 🤖 marker stays in the accompanying text reply).
+  If the video-note send fails, the file falls back to regular `send_video`
+  with a warning, so nothing is lost. `ATTACHMENT_SYSTEM_PROMPT` carries a
+  short hint so the agent produces a square short mp4 (480–640 px) when asked
+  for a video note.
 
 ### Background attachment cleanup (age-based)
 
