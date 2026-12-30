@@ -16,8 +16,7 @@ from pyrogram.types import PhoneNumberAuthenticationSettings
 from . import access, config, i18n
 from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
-from .log import (log_filename, log_line, maybe_cleanup_old_logs,
-                  parse_no_proxy, parse_log_flag, setup_logging)
+from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_logging
 from .process import _active_tasks, acquire_single_instance
 from .handlers import on_all_message
 
@@ -328,18 +327,11 @@ async def main():
     if not acquire_single_instance():
         return
 
-    # Logging (issue #12): enabled by the --log[=level] flag. By default (no flag)
-    # we don't write; on an interactive launch without a log but with existing
-    # logs — offer to delete the old ones (an interactive prompt, before the bot
-    # connects).
-    log_enabled, log_level = parse_log_flag(sys.argv)
-    log_path = None
-    if log_enabled:
-        log_path = setup_logging(log_level, log_filename())
-        logger.info("Logging enabled (level=%s), file: %s",
-                    logging.getLevelName(log_level), log_path)
-    else:
-        maybe_cleanup_old_logs()
+    # Logging: every log record — bot events and Pyrogram connection errors/
+    # retries — goes to stderr, which under a service the system journal
+    # carries. There are no log files; --log[=level] only changes the journal's
+    # verbosity (default INFO).
+    setup_journal_logging(parse_log_level(sys.argv))
 
     use_proxy = not parse_no_proxy(sys.argv)
     if not use_proxy and config.PROXY:

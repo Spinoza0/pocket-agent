@@ -182,21 +182,19 @@ pocket-agent-service uninstall    # stop, remove and unload the service
 
 The service file points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), edit the service file (`ExecStart` in the systemd unit, `ProgramArguments` in the launchd plist) and restart. On Linux, starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
 
-**Logging** is enabled by the `--log[=level]` flag at launch (default off; without a value — only errors):
+**Logging** goes to the system journal by default — every log record (the bot's events: launch, stop, commands; the Telegram client's connection errors and retries) is written there. `--log[=level]` only changes the journal's verbosity (default `INFO`; `--log=debug` — maximum detail, `--log=error` — errors only):
 
 ```bash
-pocket-agent --log          # only ERROR
-pocket-agent --log=info     # INFO + errors (launch, commands, session id)
-pocket-agent --log=debug    # everything, incl. debug
+pocket-agent --log=debug    # maximum detail in the journal
 ```
 
-Logs are written to `~/.pocket-agent/logs/pocket-agent-<date>.log`. On an interactive launch without `--log`, but with existing logs — the bot offers to delete them (default — don't delete).
+There are no log files — the journal is rotated and capped by the system.
 
 **`--no-proxy`** forces a direct Telegram connection, ignoring the configured `PROXY` even if it is set. It's a diagnostic / fallback switch — for example, when the proxy is unreachable or hangs on the handshake and you want to verify the bot works without it:
 
 ```bash
 pocket-agent --no-proxy          # ignore PROXY, connect directly
-pocket-agent --no-proxy --log    # both switches together
+pocket-agent --no-proxy --log=debug    # both switches together
 ```
 
 The bot logs and prints a note when the proxy is skipped.
@@ -207,7 +205,7 @@ On the first login the MTProto client requests a confirmation code (arrives in T
 
 The bot has no terminal UI: every console message is a plain one-shot line on stderr. Under a service that output is carried by the system journal (Linux: journald; macOS: `~/Library/Logs/pocket-agent.log`) — follow it with `pocket-agent-service logs`. In an interactive terminal the same lines appear on the terminal as they are produced.
 
-Detailed file logging is enabled by the `--log[=level]` flag (see above) and lands in `~/.pocket-agent/logs/pocket-agent-<date>.log`.
+The `--log[=level]` flag changes the journal's verbosity (default `INFO`, see above).
 
 ## Commands
 
