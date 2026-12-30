@@ -24,7 +24,7 @@ Interaction with the agent goes through its **command line**. The exact command 
 | System prompt | `--append-system-prompt` | prepended to the message (`opencode run` has no such flag) |
 | `/clear` | the CLI resets the context itself; the bot forgets THIS CHAT's session too | the bot deletes THIS CHAT's session; the next message starts a new one |
 
-**Session continuation is per chat.** Each Telegram chat continues the session stored in the bot's state (`state.json`: chat_id → session id); a chat without a stored session starts a new one. `/clear`, `/switch`, `/new` forget the chat's session. Sessions started in the terminal are NOT picked up automatically. Bot-started sessions stay visible in the agent's TUI. The two agents do NOT share sessions — only the project's files.
+**Session continuation is per chat and per context.** Each Telegram chat continues its own session stored in the bot's state (`state.json`, key: chat_id → session id). Sandbox (`@helpbot`) runs get a SEPARATE session per chat (key `chat_id:sandbox`) — a sandbox question never resumes the chat's regular conversation, and vice versa. A chat without a stored session starts a new one. `/clear`, `/switch`, `/new` forget that chat's session in the current context. Sessions started in the terminal are NOT picked up automatically. Bot-started sessions stay visible in the agent's TUI. The two agents do NOT share sessions — only the project's files. Two messages in one chat run sequentially — the second waits for the first agent run, so they can't merge into a single session.
 
 ## How it works
 

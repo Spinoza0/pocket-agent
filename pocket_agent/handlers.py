@@ -17,7 +17,7 @@ from . import config, i18n
 
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
-from .sessions import store
+from .sessions import session_key, store
 from .access import _allowed, _author, _is_allowed_user, author_label
 from .process import _active_tasks, _bot_proc_pids, _start_bg
 from .retry import _retry_backoff_delay, _run_with_retry, download_media_with_retry
@@ -35,6 +35,20 @@ from .runner import extract_file_markers
 from .sandbox import _is_forward, _is_sandbox_message, _strip_sandbox_prefix
 from .status import _is_model_unavailable, _is_run_error, _report_run_error
 from .reply_context import collect_reply_context
+
+# One lock per chat key: two messages in the same chat run the agent
+# sequentially. In parallel they would resume the chat's single session and
+# merge — one answer for both messages, the first question unanswered.
+# Different chats stay parallel (separate locks). Chats are few — no pruning.
+_chat_locks: dict[str, asyncio.Lock] = {}
+
+
+def _chat_lock(chat_key: str) -> asyncio.Lock:
+    lock = _chat_locks.get(chat_key)
+    if lock is None:
+        lock = asyncio.Lock()
+        _chat_locks[chat_key] = lock
+    return lock
 
 
 async def on_sandbox(client, message: Message):
@@ -242,8 +256,8 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
         await _clear_attach(message, project_root, sandbox=sandbox, root=str(root), silent=True)
 
     # We don't pass session_id — _run_and_reply resumes the chat's own stored
-    # session (UserState.chat_sessions), or starts a new one.
-    _start_bg(_run_and_reply(client, message, st, text, [], cwd=project_root))
+    # session (UserState.chat_sessions, keyed by session_key), or starts a new one.
+    _start_bg(_run_and_reply(client, message, st, text, [], cwd=project_root, sandbox=sandbox))
 
 
 def _author_block(message: Message) -> str:
@@ -266,7 +280,7 @@ def _with_author_block(prompt: str, message: Message) -> str:
     return _author_block(message) + "\n" + prompt
 
 
-async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None):
+async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None, sandbox: bool = False):
     """The common point: launch the agent + output the result.
 
     Before processing we send "working", remember its id, and when the agent has
@@ -280,8 +294,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     project). For @helpbot config.SANDBOX_ROOT (the sandbox) is passed.
 
     resume_session_id — the session id to continue via --resume. If not given
-    explicitly, the chat's own stored session is used (st.chat_sessions, keyed
-    by chat id): every chat continues only its own conversation, and a chat
+    explicitly, the chat+context's own stored session is used (st.chat_sessions,
+    keyed by session_key(chat_id, sandbox)): every chat continues only its own
+    conversation, sandbox (@helpbot) runs have a SEPARATE one, and a chat
     without a stored session starts a new one. Never the directory's latest
     session — that would leak one chat's context into another chat's run.
     """
@@ -304,7 +319,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             prompt = rctx.text_block + "\n" + prompt
         if rctx.image_paths:
             image_paths = list(rctx.image_paths) + list(image_paths or [])
-    chat_key = str(message.chat.id)
+    chat_key = session_key(message.chat.id, sandbox)
     if not resume_session_id:
         resume_session_id = st.chat_sessions.get(chat_key)
     # Send a working indicator and remember its id (chat_id + message_id).
@@ -337,6 +352,14 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             except Exception:
                 pass
 
+    # Serialize the runs of this chat (see _chat_lock). The busy indicator is
+    # already out — remove it if we are cancelled while waiting for the lock.
+    lock = _chat_lock(chat_key)
+    try:
+        await lock.acquire()
+    except asyncio.CancelledError:
+        await _cleanup_busy()
+        raise
     try:
         try:
             # Model switch when it's unavailable (issue #5): if the main model
@@ -447,6 +470,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             await _cleanup_busy()
             await _send_with_retry(message, i18n.t("handlers.error", e=e))
     finally:
+        lock.release()
         # Auto-delete the attachments. If AUTO_DELETE_ATTACH is off — we do NOT
         # delete: the files stay in the project, cleaned manually via /clearattach.
         if config.AUTO_DELETE_ATTACH:
@@ -605,7 +629,7 @@ async def _handle_attachment(
     # itself and keeps it in the session context (no placeholder). We process in
     # the background so subsequent messages aren't blocked.
     # A single algorithm: _run_and_reply resolves the directory's latest session itself.
-    _start_bg(_run_and_reply(client, message, st, caption, [attach_path], cwd=str(project)))
+    _start_bg(_run_and_reply(client, message, st, caption, [attach_path], cwd=str(project), sandbox=sandbox))
 
 
 async def on_photo(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):

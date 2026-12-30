@@ -13,7 +13,7 @@ from pyrogram.types import Message
 
 from . import backends, config, i18n, sandbox
 from .runner import format_command_hint
-from .sessions import is_safe_project_name, store
+from .sessions import is_safe_project_name, session_key, store
 from .access import _author
 from .process import _active_tasks, _bot_proc_pids, kill_bot_procs
 from .attach import _delete_path, _dir_size, _fmt_bytes
@@ -86,7 +86,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         st.set_active(sandbox, str(proj), name)
         # The old session belongs to the previous project: forget this chat's
         # session so the next request starts a fresh one in the new project.
-        st.chat_sessions.pop(str(message.chat.id), None)
+        st.chat_sessions.pop(session_key(message.chat.id, sandbox), None)
         store.update(st)
         suffix = "f" if config.AGENT_GENDER == "female" else "m"
         await _reply(message, i18n.t(f"cmd.switched_{suffix}", name=name))
@@ -99,7 +99,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         proj = root / name
         proj.mkdir(parents=True, exist_ok=True)
         st.set_active(sandbox, str(proj), name)
-        st.chat_sessions.pop(str(message.chat.id), None)
+        st.chat_sessions.pop(session_key(message.chat.id, sandbox), None)
         store.update(st)
         await _reply(message, i18n.t("cmd.created", name=name))
 
@@ -112,7 +112,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         if _mask_cwd(str(root), str(active)) != "/":
             lines.append(i18n.t("cmd.status_root", label=label, root=root))
         lines.append(i18n.t("cmd.status_active", path=active or "/"))
-        _sid = st.chat_sessions.get(str(message.chat.id)) or ""
+        _sid = st.chat_sessions.get(session_key(message.chat.id, sandbox)) or ""
         lines.append(i18n.t("cmd.status_session", sid=_sid or "(new)"))
         lines.append(
             i18n.t("cmd.status_tasks", tasks=len(_bot_proc_pids), active=len(_active_tasks))
