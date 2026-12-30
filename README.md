@@ -24,7 +24,7 @@ Interaction with the agent goes through its **command line**. The exact command 
 | System prompt | `--append-system-prompt` | prepended to the message (`opencode run` has no such flag) |
 | `/clear` | the CLI resets the context itself; the bot forgets THIS CHAT's session too | the bot deletes THIS CHAT's session; the next message starts a new one |
 
-**Session continuation is per chat and per context.** Each Telegram chat continues its own session stored in the bot's state (`state.json`, key: chat_id → session id). Sandbox (`@helpbot`) runs get a SEPARATE session per chat (key `chat_id:sandbox`) — a sandbox question never resumes the chat's regular conversation, and vice versa. A chat without a stored session starts a new one. `/clear`, `/switch`, `/new` forget that chat's session in the current context. Sessions started in the terminal are NOT picked up automatically. Bot-started sessions stay visible in the agent's TUI. The two agents do NOT share sessions — only the project's files. Two messages in one chat run sequentially — the second waits for the first agent run, so they can't merge into a single session.
+**Session continuation is per chat and per context.** Each Telegram chat continues its own session stored in the bot's state (`state.json`, keyed by chat_id; sandbox `@helpbot` runs — a separate key `chat_id:sandbox`), so a sandbox question never resumes the chat's regular conversation and vice versa; a chat+context without a stored session starts a new one. `/clear`, `/switch`, `/new` forget that chat's session in the current context. Two messages in one chat run sequentially — the second waits for the first, so they can't merge into a single session.
 
 ## How it works
 
@@ -41,11 +41,11 @@ Telegram account  (userbot)
  the result is parsed and sent back to Telegram
 ```
 
-- **Context** — each chat continues its own stored session (a new chat starts a new one); the bot resumes by id (claude: `--resume <id>`, not `--continue` — `claude -c` misses sessions created via `-p`; opencode: `--session <id>`). The current `session_id` is visible in `/status` and can be reused locally.
-- **Uniform answer format** — every bot message starts with the «robot head» `🤖` and a space, then the text itself (`🤖 ...`). This visually separates any bot reply (the agent result, `/status`, `/help`, the "Thinking..." indicator) from ordinary messages in the chat. Attachment files (photo/video/voice/audio/document) carry the `🤖` caption — the same marker, so a file is never mistaken for a human's either. When an answer consists of attachment markers only, the files are sent alone — no empty text message.
-- **Attachments in replies** — the agent works non-interactively and writes its result files to the working directory. Through `ATTACHMENT_SYSTEM_PROMPT` we ask it to save an image/video/audio/document it created into `.pocket_agent_attach` and mark it with a `[FILE: <path>]` line. The bot parses those markers, hides them from the visible text and sends the files back (photo/video/voice/audio/document by extension; `.ogg`/`.opus` go as a voice message). The files land in the same folder as downloaded attachments, so `/clearattach` cleans them too.
+- **Context** — the current `session_id` is visible in `/status` and can be reused locally; the resume mechanics per backend are in the table above.
+- **Uniform answer format** — every bot message starts with `🤖` and a space (`🤖 ...`); attachment files carry the same marker as a caption, so a bot file is never mistaken for a human's. An answer consisting of attachment markers only sends the files alone.
+- **Attachments in replies** — the agent saves its result files into `.pocket_agent_attach` and marks them with a `[FILE: <path>]` line (`ATTACHMENT_SYSTEM_PROMPT` instructs it). The bot parses the markers, hides them and sends the files back (by extension; `.ogg`/`.opus` as voice). The files land in the same folder as downloaded attachments, so `/clearattach` cleans them too.
 - **Replies** — when you reply to a message, the bot feeds the quoted message's content (its text, author and any attachments) to the agent as context, alongside your own text. It works in an allowed chat (regular project) or in any chat when you use the sandbox trigger (`@helpbot`). Replying to the bot's own answer continues the dialogue (the bot's answer becomes context); the bot never loops on its own messages.
-- **Author identification** — every prompt the agent receives starts with a one-line identity header `[Message from: <name>, @<username>, id=<id> — OWNER]`; each quoted message in a reply context carries its author the same way. The `OWNER` tag marks the account the bot runs under (fetched via `get_me()` after connect), so owner-only rules in `AGENT_SYSTEM_PROMPT` (e.g. "disclose secrets only when the owner explicitly asks") can be applied reliably — the agent sees whose words are whose. If identification fails, prompts go out unmarked and the bot works as before.
+- **Author identification** — every prompt starts with a one-line header `[Message from: <name>, @<username>, id=<id> — OWNER]` (quoted messages carry their author too). The `OWNER` tag marks the account the bot runs under (via `get_me()`), so owner-only rules in `AGENT_SYSTEM_PROMPT` apply reliably. If identification fails, prompts go out unmarked.
 
 ## Install and setup
 
@@ -62,9 +62,9 @@ pocket-agent-setup   # setup: prompt for parameters, create or update config.env
 pocket-agent         # launch the bot (creates venv and installs dependencies itself)
 ```
 
-`pocket-agent-setup` — interactive setup: it asks parameters by groups (mandatory and optional) and creates `~/.pocket-agent/config.env`. The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) are written to `~/.pocket-agent/secrets.env` next to it, with mode 600; they are typed without echo (like a password) and their current values are shown masked. If the files already exist they are edited instead (a `.bak` copy is made and the current values shown; Enter — keep, a new value — replace). The setup asks for `AGENT_BACKEND` (claude or opencode) and defaults the launch command to it.
+The setup asks parameters by groups (mandatory and optional), writes the secrets (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) to `secrets.env` (mode 600; typed without echo, shown masked) and asks `AGENT_BACKEND`, defaulting the launch command to it. Existing files are edited in place (a `.bak` copy; Enter — keep, a new value — replace).
 
-`pocket-agent` — launch: it creates the virtual environment (`venv`), installs the dependencies from `requirements.txt` and runs the bot. Both scripts pick a suitable Python (≥3.10) and prepare the environment automatically via the shared module `lib/env.sh` — nothing needs to be run manually.
+Both scripts pick a suitable Python (≥3.10) and prepare the environment automatically via `lib/env.sh` — nothing needs to be run manually.
 
 ### Migrating from claude-tg-bot
 
@@ -81,7 +81,7 @@ The data directory moved from `~/.claude-tg-bot` to `~/.pocket-agent`. Copy your
 
 ### Secrets: `secrets.env`
 
-The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) live in a separate file — `secrets.env` — **next to `config.env`** (same folder: `~/.pocket-agent/` or the pocket-agent directory), with mode 600. It is loaded after `config.env` and **overrides** it, so a stale copy of a secret in `config.env` never wins. Copy `secrets.env.example` to `secrets.env` and fill it in, or let `pocket-agent-setup` create it. An existing `config.env` that still holds these keys is migrated into `secrets.env` automatically on the first launch. Everything else (access lists, agent settings, behaviour) stays in `config.env`.
+The secret values (`API_ID`, `API_HASH`, `PHONE`, `PROXY`) live in `secrets.env` — **next to `config.env`** (same folder), mode 600. It is loaded after `config.env` and **overrides** it, so a stale copy never wins. Create it from `secrets.env.example`, or let `pocket-agent-setup` do it; a `config.env` still holding these keys is migrated automatically on first launch.
 
 Mandatory values — the bot exits without them:
 
@@ -96,12 +96,12 @@ Also set — the bot starts without them but warns and restricts access:
 
 Optional:
 
-- `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Sessions are per chat — see the backend table above.
+- `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Sessions are per chat and context — see above.
 - `PROXY` (in `secrets.env`) — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
 - `AUTH_CODE_MODE` — how the Telegram login code is requested: `auto` (default — Telegram picks), `sms` or `call`. A userbot never receives an app-delivered code — if the first login hangs, set `sms` or `call`.
 - `AGENT_COMMAND` — the command that launches the agent. Default depends on `AGENT_BACKEND` (`claude` / `opencode`). You can specify another wrapper.
 - `COMMAND_ARGS` — additional command-line arguments appended to `AGENT_COMMAND`. Specified as one string and split into individual arguments. For example, for a Cline wrapper: `--provider openai-compatible`. For plain `claude`/`opencode` it's usually not needed and left empty.
-- `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (an `API Error` / `Cannot connect` / `502`/`503` answer). It's substituted **instead of** `COMMAND_ARGS` when retrying — usually pointing at a different provider/model (for opencode e.g. `-m provider/model`). The bot alternates the base and alternative sets up to a `RETRY_LIMIT` chain, with a growing pause. If empty — the request retries with the base arguments without changing the model. On switching to the fallback set the bot notifies the user in Telegram (once on the switch and once when the fallback model answered).
+- `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (`API Error` / `Cannot connect` / `502`/`503`); substituted **instead of** `COMMAND_ARGS` (for opencode e.g. `-m provider/model`). The bot alternates base/alt up to `RETRY_LIMIT` with a growing pause and notifies in chat (once on the switch, once when the fallback answered). Empty — retries with the base arguments.
 - `AGENT_PERMISSION_MODE` — the permission mode (`--permission-mode`) for the **claude backend only** (the opencode backend always runs with `--auto`). Default `bypassPermissions` (full auto, otherwise Claude asks "What do you allow?" and hangs). Can be changed to `acceptEdits` (auto for file edits) for caution.
 - `AGENT_SYSTEM_PROMPT` — the system prompt for the agent. Merged (with the attachment rule and the gender hint) into a single system prompt: the claude backend passes it as one `--append-system-prompt`; the opencode backend prepends it to the message (it has no system-prompt flag). If set — it's appended to every call; if empty — the agent uses its own standard system prompt.
 - `ATTACHMENT_SYSTEM_PROMPT` — the built-in instruction merged into the same system prompt: how to mark result files with `[FILE: <path>]`, the answer-style rule (minimal narration, short final answer), and the Telegram formatting rule (output is plain text: row-based tables, emoji section headings). Empty — the built-in is used. A custom text replaces ALL built-in rules.
@@ -118,8 +118,8 @@ Optional:
 - `ATTACH_MAX_AGE_HOURS` — background cleanup: delete files in `.pocket_agent_attach` older than this many **hours**. The sweep runs at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours, over **every** project under `PROJECTS_ROOT` and `SANDBOX_ROOT` (all users), deleting by file age (mtime). `0` or empty — disabled. Default `24`.
 - `ATTACH_CLEANUP_MODE` — where the background sweep deletes the old attachments: `trash` (default, same as `DELETE_MODE`) or `permanent` (frees disk space at once). **Independent** of `DELETE_MODE` (which governs the manual `/clearattach`).
 - `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600. Fires only when the agent produces NO output (a stalled process).
-- `AGENT_MAX_RUN_SECONDS` — hard wall-clock ceiling on one agent run (sec), regardless of output. Cuts a run that keeps writing forever (retry loop, toolchain loop) — the idle timeout never trips on it. 0 = no limit. Default 3600.
-- `DOWNLOAD_TIMEOUT_SECONDS` — per-attempt ceiling on a Telegram media download (sec). MTProto can hang silently (no exception) and the retry loop fires only on exceptions — without this a hung download would wait forever. 0 = no limit. Default 120.
+- `AGENT_MAX_RUN_SECONDS` — hard wall-clock ceiling on one agent run (sec), regardless of output: cuts a run that keeps writing forever. 0 = no limit. Default 3600.
+- `DOWNLOAD_TIMEOUT_SECONDS` — per-attempt ceiling on a Telegram media download (sec): MTProto can hang silently, with no exception for the retry loop to catch. 0 = no limit. Default 120.
 - `RETRY_LIMIT` — how many retries (including the first attempt) are made on a Telegram connection failure, message send, or agent call before giving up. Default `5`.
 - `RETRY_BASE_DELAY` / `RETRY_MAX_DELAY` / `RETRY_MULTIPLIER` — the shared pause scheme between retries: start pause (sec), cap (sec, default 300 = 5 min) and growth multiplier. Pause after the n-th failure — `base * multiplier^(n-1)` up to the cap.
 - `MESSAGE_RETRY_LIMIT` / `MESSAGE_RETRY_DELAY` — retry count and pause (sec) for sending messages/indicators to Telegram (transient inter-DC errors — short pauses, not the minutes used for the connection).
@@ -160,7 +160,7 @@ ALLOWED_CHAT_IDS="-1001234567890,-1009876543210"   # several — in one pair of 
 pocket-agent    # launch the bot (from PATH, after brew install — no path needed)
 ```
 
-The command creates `.venv`, installs the dependencies (if absent), checks `config.env` and runs the bot. No manual Python launch needed. If `KEEP_AWAKE=true` is set in `config.env`, it keeps the machine awake using `KEEP_AWAKE_COMMAND` (the default is `caffeinate -i -m` — a built-in value, so you don't have to type it; the interactive setup pre-fills it and it's also in `config.env.example`), so sleep doesn't drop the network and the bot keeps receiving/answering messages. `caffeinate -i -m` prevents idle sleep (both system and disk); note it does not control clamshell (lid-close) sleep, which is a separate system setting. On Linux set `KEEP_AWAKE_COMMAND` to a working equivalent (e.g. `caffeine` or a `systemd-inhibit` wrapper) or leave it off.
+The command creates `.venv`, installs the dependencies (if absent), checks `config.env` and runs the bot. If `KEEP_AWAKE=true` is set, the machine stays awake via `KEEP_AWAKE_COMMAND` (default `caffeinate -i -m` — prevents idle sleep; lid-close sleep is a separate system setting), so sleep doesn't drop the network. On Linux set a working equivalent (e.g. a `systemd-inhibit` wrapper) or leave it off.
 
 ### Running as a service
 
@@ -202,7 +202,7 @@ On the first login the MTProto client requests a confirmation code (arrives in T
 
 ## Console status
 
-In an interactive terminal the bot runs a small **rich** live console: the bot's info/errors scroll in the upper area, and a **status line** (`🟢 Working` normally, or `❌ Error: <text>` on a failure — Telegram link or model drop) is pinned on the bottom row. The status is redrawn in place and never erases the log output. The status line is active **from startup**, so a slow/hung connection (e.g. a non-responding proxy, detected by `CONNECT_TIMEOUT`) is reported on screen while the bot retries — not left blank. The live console reflows itself on a terminal resize, so text isn't lost or left blank. Because it uses the terminal's alternative screen, prior terminal history (e.g. a brew log) is hidden while the bot runs and restored on exit.
+In an interactive terminal the bot runs a small **rich** live console: info/errors scroll on top, a pinned **status line** (`🟢 Working` / `❌ Error: <text>`) sits at the bottom. It is active **from startup**, so a slow/hung connection (detected by `CONNECT_TIMEOUT`) is reported while the bot retries. It reflows on terminal resize; it uses the terminal's alternative screen, so prior terminal history is hidden while the bot runs and restored on exit.
 
 When stdout is not a TTY (piped, or `--log` in the background) the live console is disabled and the bot falls back to plain one-shot lines without an in-place redraw, so nothing is ever erased. Status text carries a date/time; the `🟢`/`❌` icon reflects only the up-to-date state.
 
@@ -216,12 +216,14 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/new <name>` | Create and activate a project |
 | `/status` | Current project / path / session / active-task counter |
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
-| `/kill` | Kill stuck agent processes launched by this bot |
-| `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session (other chats keep theirs; the next message starts a new one) |
+| `/kill` | Kill the bot's stuck agent runs right now (usually not needed — hangs are cut automatically, see below) |
+| `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session in the current context (other chats keep theirs; the next message starts a new one) |
 | `/clear all` | Reset EVERY project under the current root: attachments + the bot's agent sessions (TUI/terminal sessions untouched); no agent call |
 | `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
 | `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |
+
+**Hung runs are cut automatically — `/kill` is rarely needed.** No agent output for `AGENT_TIMEOUT_SECONDS` (default 10 min) kills the run; a run that keeps writing forever is cut at the `AGENT_MAX_RUN_SECONDS` wall-clock cap (default 60 min); a silent Telegram download hang is cut per attempt (`DOWNLOAD_TIMEOUT_SECONDS`). The chat always receives a report. A message arriving while the chat is busy is queued, and its indicator says "in queue" instead of "working". `/kill` remains only as a manual "kill now without waiting".
 
 A plain message in the chat → launches the agent in the active project. An attachment → is downloaded and sent to the agent with a caption-prompt (or without it). Each type — a separate handler (`on_photo` / `on_video` / `on_video_note` / `on_audio` / `on_document` / `on_sticker`), the file extension matched to the type (for photos — by content, for the rest — by name/mime). A video-note (`video_note`) is treated as a video, a sticker — as an image. A poll/geo/contact (no file, but there is data) is passed to the agent as a textual description. If the attachment type isn't recognized at all — the bot replies "Can't process: <type>".
 
