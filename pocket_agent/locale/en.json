@@ -18,6 +18,7 @@
   "cmd.status_active": "Active path: {path}",
   "cmd.status_session": "Session: {sid}",
   "cmd.status_tasks": "Started by bot: {tasks} tasks, active: {active}",
+  "cmd.status_log_level": "Log level: {level} (change via /config LOG_LEVEL=...)",
   "cmd.killed": "🔪 Processes closed (bot sessions): {killed}",
   "cmd.kill_failed": "\n⚠️ failed: {errs}",
   "cmd.clear_attach_none": "No downloaded attachments — nothing to clean.",
