@@ -216,12 +216,14 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/new <name>` | Create and activate a project |
 | `/status` | Current project / path / session / active-task counter |
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
-| `/kill` | Kill stuck agent processes launched by this bot |
+| `/kill` | Kill the bot's stuck agent runs right now. Usually NOT needed — hangs are cut automatically (no output for `AGENT_TIMEOUT_SECONDS`, or the wall-clock cap `AGENT_MAX_RUN_SECONDS`; see below); use only to skip the wait |
 | `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session (other chats keep theirs; the next message starts a new one) |
 | `/clear all` | Reset EVERY project under the current root: attachments + the bot's agent sessions (TUI/terminal sessions untouched); no agent call |
 | `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
 | `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |
+
+**Hung runs are cut automatically — `/kill` is rarely needed.** A run with no agent output for `AGENT_TIMEOUT_SECONDS` (default 10 min) is killed; a run that keeps writing forever is cut at the wall-clock cap `AGENT_MAX_RUN_SECONDS` (default 60 min); a silent Telegram download hang is cut per attempt (`DOWNLOAD_TIMEOUT_SECONDS`). The chat always receives a report (`⏱️ Timeout exceeded` / `⏱️ The run exceeded the overall time limit`). A message arriving while the chat is busy is queued behind the running one, and its indicator says "in queue" instead of "working". `/kill` remains only as a manual "kill now without waiting" escape hatch.
 
 A plain message in the chat → launches the agent in the active project. An attachment → is downloaded and sent to the agent with a caption-prompt (or without it). Each type — a separate handler (`on_photo` / `on_video` / `on_video_note` / `on_audio` / `on_document` / `on_sticker`), the file extension matched to the type (for photos — by content, for the rest — by name/mime). A video-note (`video_note`) is treated as a video, a sticker — as an image. A poll/geo/contact (no file, but there is data) is passed to the agent as a textual description. If the attachment type isn't recognized at all — the bot replies "Can't process: <type>".
 
