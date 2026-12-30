@@ -322,14 +322,20 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     chat_key = session_key(message.chat.id, sandbox)
     if not resume_session_id:
         resume_session_id = st.chat_sessions.get(chat_key)
-    # Send a working indicator and remember its id (chat_id + message_id).
+    # Serialize the runs of this chat (see _chat_lock). If a previous run of
+    # this chat is still going, say so in the indicator — otherwise "working"
+    # would lie about a run that is only queued behind the busy one.
+    lock = _chat_lock(chat_key)
+    busy_text = i18n.t("handlers.queued") if lock.locked() else i18n.t("handlers.busy")
+
+    # Send the working indicator and remember its id (chat_id + message_id).
     # The indicator is sent with retries (like the reply): on an inter-DC error
     # ([500 INTERDC_X_CALL_ERROR]) we make a few attempts. If ALL fail — skip the
     # indicator and continue, so the agent launch isn't blocked (otherwise the
     # bot "goes silent" in chats outside the main DC).
     busy = None
     async def _send_busy():
-        return await asyncio.wait_for(_reply(message, i18n.t("handlers.busy")), timeout=5)
+        return await asyncio.wait_for(_reply(message, busy_text), timeout=5)
     busy = await _run_with_retry(
         _send_busy,
         limit=config.MESSAGE_RETRY_LIMIT,
@@ -352,9 +358,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             except Exception:
                 pass
 
-    # Serialize the runs of this chat (see _chat_lock). The busy indicator is
-    # already out — remove it if we are cancelled while waiting for the lock.
-    lock = _chat_lock(chat_key)
+    # Remove the busy indicator if we are cancelled while waiting for the lock.
     try:
         await lock.acquire()
     except asyncio.CancelledError:

@@ -117,7 +117,9 @@ Optional:
 - `DELETE_MODE` — where to delete: `trash` (system trash — macOS Trash / Linux XDG trash, default) or `permanent` (forever). Works both for `/clearattach` (incl. when auto-called from `/clear`) and for auto-deletion.
 - `ATTACH_MAX_AGE_HOURS` — background cleanup: delete files in `.pocket_agent_attach` older than this many **hours**. The sweep runs at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours, over **every** project under `PROJECTS_ROOT` and `SANDBOX_ROOT` (all users), deleting by file age (mtime). `0` or empty — disabled. Default `24`.
 - `ATTACH_CLEANUP_MODE` — where the background sweep deletes the old attachments: `trash` (default, same as `DELETE_MODE`) or `permanent` (frees disk space at once). **Independent** of `DELETE_MODE` (which governs the manual `/clearattach`).
-- `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600.
+- `AGENT_TIMEOUT_SECONDS` — timeout of a single agent call (sec). 0 = no limit. Default 600. Fires only when the agent produces NO output (a stalled process).
+- `AGENT_MAX_RUN_SECONDS` — hard wall-clock ceiling on one agent run (sec), regardless of output. Cuts a run that keeps writing forever (retry loop, toolchain loop) — the idle timeout never trips on it. 0 = no limit. Default 3600.
+- `DOWNLOAD_TIMEOUT_SECONDS` — per-attempt ceiling on a Telegram media download (sec). MTProto can hang silently (no exception) and the retry loop fires only on exceptions — without this a hung download would wait forever. 0 = no limit. Default 120.
 - `RETRY_LIMIT` — how many retries (including the first attempt) are made on a Telegram connection failure, message send, or agent call before giving up. Default `5`.
 - `RETRY_BASE_DELAY` / `RETRY_MAX_DELAY` / `RETRY_MULTIPLIER` — the shared pause scheme between retries: start pause (sec), cap (sec, default 300 = 5 min) and growth multiplier. Pause after the n-th failure — `base * multiplier^(n-1)` up to the cap.
 - `MESSAGE_RETRY_LIMIT` / `MESSAGE_RETRY_DELAY` — retry count and pause (sec) for sending messages/indicators to Telegram (transient inter-DC errors — short pauses, not the minutes used for the connection).

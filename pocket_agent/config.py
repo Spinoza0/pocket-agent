@@ -293,7 +293,19 @@ DEFAULT_PROJECT: str = os.getenv("DEFAULT_PROJECT", "")
 MAX_PROMPT_LENGTH: int = int(os.getenv("MAX_PROMPT_LENGTH", "8000"))
 
 # Timeout of a single agent call (sec). 0 = no limit.
+# Idle limit: fires only when the agent produces NO output for the window.
 AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
+
+# Hard wall-clock ceiling on a single agent run (sec), regardless of output.
+# Complements AGENT_TIMEOUT_SECONDS: a run that keeps writing forever (a retry
+# loop on a flaky site, a toolchain loop) never trips the idle limit — only
+# this one does. 0 = no limit.
+AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "3600"))
+
+# Per-attempt ceiling on a Telegram media download (sec). MTProto can hang
+# silently (no exception), and the retry loop only fires on exceptions — without
+# this a hung download would wait forever. 0 = no limit.
+DOWNLOAD_TIMEOUT_SECONDS: float = float(os.getenv("DOWNLOAD_TIMEOUT_SECONDS", "120"))
 
 
 # ---------------------------------------------------------------------------
