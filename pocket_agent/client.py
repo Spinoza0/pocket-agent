@@ -13,10 +13,10 @@ from pyrogram import raw
 from pyrogram.errors import AuthKeyUnregistered, SessionPasswordNeeded
 from pyrogram.types import PhoneNumberAuthenticationSettings
 
-from . import access, config, i18n
+from . import access, config, i18n, log
+from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_logging
 from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
-from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_logging
 from .process import _active_tasks, acquire_single_instance
 from .handlers import on_all_message
 
@@ -329,9 +329,12 @@ async def main():
 
     # Logging: every log record — bot events and Pyrogram connection errors/
     # retries — goes to stderr, which under a service the system journal
-    # carries. There are no log files; --log[=level] only changes the journal's
-    # verbosity (default WARNING — the journal stays quiet).
-    setup_journal_logging(parse_log_level(sys.argv))
+    # carries. There are no log files. Verbosity: config.LOG_LEVEL (default
+    # WARNING), overridable for one run by the --log[=level] flag.
+    _level = parse_log_level(sys.argv)
+    if _level is None:
+        _level = log.level_by_name(config.LOG_LEVEL) or log._DEFAULT_LEVEL
+    setup_journal_logging(_level)
 
     use_proxy = not parse_no_proxy(sys.argv)
     if not use_proxy and config.PROXY:

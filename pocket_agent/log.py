@@ -43,18 +43,36 @@ def parse_no_proxy(argv: list[str]) -> bool:
     return "--no-proxy" in argv
 
 
-def parse_log_level(argv: list[str]) -> int:
-    """The journal verbosity from the --log[=level] flag.
+def parse_log_level(argv: list[str]) -> int | None:
+    """The journal verbosity from the --log[=level] flag, or None if absent.
 
     `--log=X` sets the level (case-insensitive; unknown values fall back to the
-    default); a bare `--log` and no flag — the default.
+    default); a bare `--log` — the default. None means "no flag": the caller
+    falls back to config.LOG_LEVEL (the CLI flag overrides the config for one
+    run).
     """
     for arg in argv:
         if arg == "--log":
             return _DEFAULT_LEVEL
         if arg.startswith("--log="):
             return _LEVELS.get(arg[len("--log="):].strip().lower(), _DEFAULT_LEVEL)
-    return _DEFAULT_LEVEL
+    return None
+
+
+def level_by_name(name: str) -> int | None:
+    """The logging level for a level name ('error'/'warning'/'warn'/'info'/
+    'debug', case-insensitive), or None when unknown. The single source for
+    LOG_LEVEL validation — config parsing, /config and the CLI all use it."""
+    return _LEVELS.get((name or "").strip().lower())
+
+
+def apply_level(name: str) -> bool:
+    """Set the root logger's level live — no restart needed. False if unknown."""
+    level = level_by_name(name)
+    if level is None:
+        return False
+    logging.getLogger().setLevel(level)
+    return True
 
 
 def setup_journal_logging(level: int) -> None:

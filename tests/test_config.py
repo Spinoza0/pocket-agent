@@ -185,3 +185,19 @@ class TestPathEnvDefaults(unittest.TestCase):
             env.pop("PA_TEST_PATH", None)
             p = config._path_env("PA_TEST_PATH", "/tmp/fallback")
         self.assertEqual(p, Path("/tmp/fallback").resolve())
+
+
+class TestLogLevel(unittest.TestCase):
+    """_norm_log_level: LOG_LEVEL validation — empty/unknown -> 'warning'."""
+
+    def test_valid_values_pass_through(self):
+        for v in ("error", "warning", "warn", "info", "debug"):
+            self.assertEqual(config._norm_log_level(v), v)
+
+    def test_case_and_whitespace_insensitive(self):
+        self.assertEqual(config._norm_log_level("  DEBUG "), "debug")
+
+    def test_empty_or_unknown_is_warning(self):
+        self.assertEqual(config._norm_log_level(""), "warning")
+        self.assertEqual(config._norm_log_level(None), "warning")
+        self.assertEqual(config._norm_log_level("bogus"), "warning")

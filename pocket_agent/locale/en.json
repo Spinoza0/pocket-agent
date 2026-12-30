@@ -40,6 +40,7 @@
   "cmd.name_not_selected": "(not selected)",
   "cmd.config_current": "⚙️ Editable settings (use /config KEY=VALUE):",
   "cmd.config_auth_mode_values": "AUTH_CODE_MODE: auto (Telegram decides), sms, call",
+  "cmd.config_log_level_values": "LOG_LEVEL: error, warning (default), info, debug — journal verbosity; --log=flag overrides it for one run",
   "cmd.config_done": "✅ Settings updated:",
   "cmd.config_changed": "• {setting} = {value}",
   "cmd.config_unknown": "❓ Unknown or non-editable setting '{setting}'. Editable: {allowed}",

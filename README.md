@@ -99,6 +99,7 @@ Optional:
 - `AGENT_BACKEND` — the agent CLI: `claude` (default) or `opencode`. One per installation. Sessions are per chat and context — see above.
 - `PROXY` (in `secrets.env`) — a Telegram proxy string: `tg://proxy?server=..&port=..&secret=..` (MTProxy) or `tg://webproxy?server=..&secret=..` (Web proxy). The client picks the type from the scheme. If **not set** — the bot connects to Telegram **directly, without a proxy**. A proxy is needed only if direct access is unavailable (e.g. `api.telegram.org` is blocked).
 - `AUTH_CODE_MODE` — how the Telegram login code is requested: `auto` (default — Telegram picks), `sms` or `call`. A userbot never receives an app-delivered code — if the first login hangs, set `sms` or `call`.
+- `LOG_LEVEL` — the system journal's verbosity (there are no log files): `error` | `warning` (default) | `info` | `debug`. Empty/unknown → `warning`. The `--log[=level]` flag overrides it for one run; changed live via `/config LOG_LEVEL=...`.
 - `AGENT_COMMAND` — the command that launches the agent. Default depends on `AGENT_BACKEND` (`claude` / `opencode`). You can specify another wrapper.
 - `COMMAND_ARGS` — additional command-line arguments appended to `AGENT_COMMAND`. Specified as one string and split into individual arguments. For example, for a Cline wrapper: `--provider openai-compatible`. For plain `claude`/`opencode` it's usually not needed and left empty.
 - `COMMAND_ARGS_ALTERNATIVE` — an alternative argument set for a **model switch** when the main model is unavailable (`API Error` / `Cannot connect` / `502`/`503`); substituted **instead of** `COMMAND_ARGS` (for opencode e.g. `-m provider/model`). The bot alternates base/alt up to `RETRY_LIMIT` with a growing pause and notifies in chat (once on the switch, once when the fallback answered). Empty — retries with the base arguments.
@@ -111,7 +112,7 @@ Optional:
 - `SANDBOX_TRIGGER_SEPARATORS` — characters allowed directly after `SANDBOX_COMMAND` for the message to count as a sandbox launch. Default (unset or empty): whitespace plus `,;:!?—–.`, so natural addressing like `@helpbot, ...` works. A custom value replaces the default entirely — quote it if it contains spaces.
 - `SANDBOX_ROOT` — the directory (sandbox) where sandboxing runs for `SANDBOX_COMMAND` messages. If unset — the `~/.pocket-agent/sandbox` sandbox is used.
 
-`BOT_LANG`, `AGENT_GENDER`, `SANDBOX_COMMAND` and `AUTH_CODE_MODE` are **live** — they can be changed on the fly from an allowed chat (plain message, without the sandbox codeword) via `/config KEY=VALUE ...` (full setting names, case-insensitive). With no arguments `/config` shows them and their current values.
+`BOT_LANG`, `AGENT_GENDER`, `SANDBOX_COMMAND`, `AUTH_CODE_MODE` and `LOG_LEVEL` are **live** — they can be changed on the fly from an allowed chat (plain message, without the sandbox codeword) via `/config KEY=VALUE ...` (full setting names, case-insensitive). With no arguments `/config` shows them and their current values.
 
 - `AUTO_DELETE_ATTACH` — whether to auto-delete an attachment after sending it to the agent. `true` — delete, `false` (default) — don't delete, clean only manually: via `/clearattach`, or automatically on `/clear` (see below).
 - `DELETE_MODE` — where to delete: `trash` (system trash — macOS Trash / Linux XDG trash, default) or `permanent` (forever). Works both for `/clearattach` (incl. when auto-called from `/clear`) and for auto-deletion.
@@ -182,7 +183,7 @@ pocket-agent-service uninstall    # stop, remove and unload the service
 
 The service file points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), edit the service file (`ExecStart` in the systemd unit, `ProgramArguments` in the launchd plist) and restart. On Linux, starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
 
-**Logging** goes to the system journal — the journal carries every log record (the Telegram client's connection errors and retries, the bot's own events); there are no log files. The default level is `WARNING` — the journal stays quiet and carries only warnings and errors. `--log[=level]` raises the verbosity when troubleshooting: `--log=info` adds the connection lifecycle, `--log=debug` adds per-packet detail, `--log=error` keeps only errors:
+**Logging** goes to the system journal — the journal carries every log record (the Telegram client's connection errors and retries, the bot's own events); there are no log files. The verbosity is the `LOG_LEVEL` config key (default `WARNING` — warnings and errors only): `--log[=level]` overrides it for one run (`--log=info` adds the connection lifecycle, `--log=debug` adds per-packet detail), and `/config LOG_LEVEL=...` changes it live:
 
 ```bash
 pocket-agent --log=debug    # maximum detail in the journal
@@ -216,7 +217,7 @@ The `--log[=level]` flag changes the journal's verbosity (default `WARNING`, see
 | `/switch <name>` | Switch to an existing project |
 | `/new <name>` | Create and activate a project |
 | `/status` | Current project / path / session / active-task counter |
-| `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
+| `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE, LOG_LEVEL); with no args — show them and their values |
 | `/kill` | Kill the bot's stuck agent runs right now (usually not needed — hung runs are stopped automatically, see below) |
 | `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session in the current context (other chats keep theirs; the next message starts a new one) |
 | `/clear all` | Reset EVERY project under the current root: attachments + the bot's agent sessions (TUI/terminal sessions untouched); no agent call |
