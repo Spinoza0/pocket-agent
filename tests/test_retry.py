@@ -219,6 +219,25 @@ class TestDownloadMediaWithRetry(unittest.TestCase):
         self.assertIsInstance(res, ConnectionError)
         self.assertEqual(Msg.calls, config.MESSAGE_RETRY_LIMIT)
 
+    def test_silent_hang_is_cut_by_timeout(self):
+        # MTProto can hang without raising (no exception) — the retry loop
+        # never fires on its own. DOWNLOAD_TIMEOUT_SECONDS cuts each attempt
+        # so the loop gets its chance; after the limit the error is returned.
+        class HangMsg:
+            calls = 0
+            async def download(self, file_name):
+                HangMsg.calls += 1
+                await asyncio.sleep(30)  # would hang forever without the timeout
+
+        with mock.patch.object(config, "DOWNLOAD_TIMEOUT_SECONDS", 0.05), \
+             mock.patch.object(config, "MESSAGE_RETRY_LIMIT", 2), \
+             mock.patch.object(config, "MESSAGE_RETRY_DELAY", 0), \
+             mock.patch.object(retry, "reset_media_sessions", lambda c: None):
+            res = asyncio.run(
+                retry.download_media_with_retry(None, HangMsg(), "/tmp/x"))
+        self.assertIsInstance(res, asyncio.TimeoutError)
+        self.assertEqual(HangMsg.calls, 2)
+
 
 if __name__ == "__main__":
     unittest.main()

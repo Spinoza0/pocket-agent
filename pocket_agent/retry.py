@@ -83,12 +83,17 @@ async def download_media_with_retry(client, message, path):
     On a media-session connect failure (the session timed out reaching STARTED,
     usually a network/proxy hiccup on a lazy first download) the dead session is
     dropped so the next attempt reconnects. Short fixed pause between attempts.
+    A silent hang (no exception — MTProto can stall without reporting) is stopped by
+    DOWNLOAD_TIMEOUT_SECONDS per attempt, so the retries still get their chance.
     Returns None on success, else the last exception (for the failure message).
     """
     last_err = None
     for attempt in range(1, config.MESSAGE_RETRY_LIMIT + 1):
         try:
-            await message.download(file_name=str(path))
+            await asyncio.wait_for(
+                message.download(file_name=str(path)),
+                timeout=config.DOWNLOAD_TIMEOUT_SECONDS,
+            )
             return None
         except (KeyboardInterrupt, asyncio.CancelledError):
             raise
