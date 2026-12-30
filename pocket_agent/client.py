@@ -330,7 +330,7 @@ async def main():
     # Logging: every log record — bot events and Pyrogram connection errors/
     # retries — goes to stderr, which under a service the system journal
     # carries. There are no log files; --log[=level] only changes the journal's
-    # verbosity (default INFO).
+    # verbosity (default WARNING — the journal stays quiet).
     setup_journal_logging(parse_log_level(sys.argv))
 
     use_proxy = not parse_no_proxy(sys.argv)

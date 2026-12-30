@@ -66,10 +66,10 @@ class TestSetupJournalLogging(unittest.TestCase):
             root.handlers = saved_handlers
             root.setLevel(saved_level)
 
-    def test_default_level_is_info(self):
-        # "All logs of any kind into the journal": the default carries every
-        # meaningful event; per-packet noise is DEBUG-only.
-        self.assertEqual(log._DEFAULT_LEVEL, logging.INFO)
+    def test_default_level_is_warning(self):
+        # The journal stays quiet by default; `--log=info`/`--log=debug`
+        # raise the verbosity when troubleshooting.
+        self.assertEqual(log._DEFAULT_LEVEL, logging.WARNING)
 
 
 class TestLogLine(unittest.TestCase):
