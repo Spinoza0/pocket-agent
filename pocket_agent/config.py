@@ -20,7 +20,7 @@ import sys
 from pathlib import Path
 from typing import Iterable, Optional
 
-from . import i18n
+from . import i18n, log
 from .version import BOT_VERSION
 
 # The parent of the pocket_agent package — where config.env is looked up and the
@@ -426,6 +426,20 @@ _AUTH_CODE_MODE = (os.getenv("AUTH_CODE_MODE") or "").strip().lower()
 AUTH_CODE_MODE: str = _AUTH_CODE_MODE if _AUTH_CODE_MODE in {"auto", "sms", "call"} else "auto"
 
 
+# Journal verbosity ('error' | 'warning' | 'warn' | 'info' | 'debug',
+# case-insensitive): how much the Telegram client and the bot write to the
+# system journal (there are no log files). Unset or unknown -> 'warning' (a
+# quiet journal). The --log[=level] command-line flag overrides this for one
+# run; /config LOG_LEVEL=... changes it live.
+def _norm_log_level(raw: Optional[str]) -> str:
+    """Validate a LOG_LEVEL value; empty/unknown -> the quiet default."""
+    v = (raw or "").strip().lower()
+    return v if log.level_by_name(v) is not None else "warning"
+
+
+LOG_LEVEL: str = _norm_log_level(os.getenv("LOG_LEVEL"))
+
+
 def write_config_value(key: str, value: str) -> bool:
     """Persist ``KEY=value`` into the resolved config.env (if found).
 
@@ -469,7 +483,7 @@ def set_config_value(key: str, value: str) -> bool:
 # immediately (live, no restart) and are safe to tweak from a chat. Any other
 # key in /config is rejected as unknown — it stays on the blacklist implicitly.
 EDITABLE_CONFIG_KEYS = frozenset({
-    "BOT_LANG", "AGENT_GENDER", "SANDBOX_COMMAND", "AUTH_CODE_MODE",
+    "BOT_LANG", "AGENT_GENDER", "SANDBOX_COMMAND", "AUTH_CODE_MODE", "LOG_LEVEL",
 })
 
 

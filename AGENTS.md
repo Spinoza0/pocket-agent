@@ -547,7 +547,7 @@ and the `ru` key (translation) to the locale files — do not inline the string.
 The bot language is changed live via the `/config` command (plain message, no
 sandbox codeword), not a dedicated `/lang` command. `/config` only edits the
 "live" settings (see `config.EDITABLE_CONFIG_KEYS`): `BOT_LANG`, `AGENT_GENDER`,
-`SANDBOX_COMMAND`, `AUTH_CODE_MODE` — full names, case-insensitive; any other key
+`SANDBOX_COMMAND`, `AUTH_CODE_MODE`, `LOG_LEVEL` — full names, case-insensitive; any other key
 is rejected. `AGENT_GENDER` (male/female) also adds a gender system-prompt to
 the agent's call (see `backends._gender_prompt`), so it must be kept in sync when
 the prompt text or the locale keys change.

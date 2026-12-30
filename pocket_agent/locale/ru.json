@@ -40,6 +40,7 @@
   "cmd.name_not_selected": "(не выбран)",
   "cmd.config_current": "⚙️ Изменяемые настройки (используй /config KEY=VALUE):",
   "cmd.config_auth_mode_values": "AUTH_CODE_MODE: auto (Telegram решает), sms, call",
+  "cmd.config_log_level_values": "LOG_LEVEL: error, warning (по умолчанию), info, debug — подробность журнала; флаг --log=переопределяет её на один запуск",
   "cmd.config_done": "✅ Настройки обновлены:",
   "cmd.config_changed": "• {setting} = {value}",
   "cmd.config_unknown": "❓ Неизвестная или неизменяемая настройка '{setting}'. Изменяемые: {allowed}",

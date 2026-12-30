@@ -11,7 +11,7 @@ from pathlib import Path
 
 from pyrogram.types import Message
 
-from . import backends, config, i18n, sandbox
+from . import backends, config, i18n, log, sandbox
 from .runner import format_command_hint
 from .sessions import is_safe_project_name, session_key, store
 from .access import _author
@@ -172,11 +172,11 @@ async def _handle_config(message, parts: list[str]):
     """/config key=value ... — change bot settings live (plain messages only).
 
     Only the editable settings (config.EDITABLE_CONFIG_KEYS) are accepted:
-    BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE. Keys are matched
-    case-insensitively and must be the full setting name (no aliases); any other
-    key is reported as unknown and skipped. A known key with a bad value is left
-    unchanged with the allowed list. No args — show the editable settings and
-    their current values.
+    BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE, LOG_LEVEL. Keys
+    are matched case-insensitively and must be the full setting name (no
+    aliases); any other key is reported as unknown and skipped. A known key
+    with a bad value is left unchanged with the allowed list. No args — show
+    the editable settings and their current values.
     """
     # The message text is split on spaces before reaching here, so "KEY = VALUE"
     # arrives as ["KEY", "=", "VALUE"]. Strip spaces around '=' so both
@@ -196,9 +196,11 @@ async def _handle_config(message, parts: list[str]):
             "AGENT_GENDER": config.AGENT_GENDER,
             "SANDBOX_COMMAND": config.SANDBOX_COMMAND,
             "AUTH_CODE_MODE": config.AUTH_CODE_MODE,
+            "LOG_LEVEL": config.LOG_LEVEL,
         }
         body = "\n".join(f"{k} = {v}" for k, v in values.items())
         body += "\n" + i18n.t("cmd.config_auth_mode_values")
+        body += "\n" + i18n.t("cmd.config_log_level_values")
         await _reply(message, i18n.t("cmd.config_current") + "\n" + body)
         return
 
@@ -242,6 +244,16 @@ async def _handle_config(message, parts: list[str]):
                                       allowed="auto, sms, call"))
                 continue
             config.set_config_value("AUTH_CODE_MODE", code)
+            changes.append(i18n.t("cmd.config_changed", setting=key, value=code))
+        elif key == "LOG_LEVEL":
+            code = value.strip().lower()
+            if log.level_by_name(code) is None:
+                reports.append(i18n.t("cmd.config_invalid", setting=key, value=value,
+                                      allowed="error, warning, info, debug"))
+                continue
+            config.set_config_value("LOG_LEVEL", code)
+            # Live: the journal's verbosity changes without a restart.
+            log.apply_level(code)
             changes.append(i18n.t("cmd.config_changed", setting=key, value=code))
 
     if changes:
