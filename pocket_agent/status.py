@@ -258,8 +258,9 @@ def _is_model_unavailable(result) -> bool:
 
 
 # ANSI colors for the status in the terminal (green "working", red "error").
-# Disabled when stdout is not a TTY (e.g. redirected to a file) — then we keep
-# only the emoji, without escape codes.
+# False when stdout is not a TTY (service, pipe, redirect) — that also gates
+# the status block in _draw_status: without a terminal there is nothing to
+# redraw in place, and journald carries the log lines instead.
 def _use_color() -> bool:
     return sys.stdout.isatty()
 
@@ -432,9 +433,11 @@ def _draw_status(lines: list[str]) -> None:
     """Redraw the status in place without erasing ordinary output.
 
     In live mode the status is a pinned bottom row and the error/log lines go to
-    the scrollable region above, so nothing is ever wiped. Outside live mode
-    (piped / --log in background) it keeps the old in-place ANSI block; there is
-    no interleaved output in that case, so the move-up/clear rewrite is safe.
+    the scrollable region above, so nothing is ever wiped. Outside live mode it
+    keeps the old in-place ANSI block — but only when stdout is a TTY: under a
+    service (stdout is a pipe to journald) the escape codes and the repeated
+    status rows would be pure journal noise, and the log lines already reach
+    journald, so nothing is drawn.
     """
     global _STATUS_PREV_LINES, _status_display
     if _LIVE is not None:
@@ -446,6 +449,8 @@ def _draw_status(lines: list[str]) -> None:
                 ui_log(row)
         _ui_paint()
         _STATUS_PREV_LINES = 1
+        return
+    if not _use_color():
         return
     out = sys.stdout
     n = len(lines)

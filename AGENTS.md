@@ -514,6 +514,10 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   `bot.log`/pid file anymore — the nohup+pidfile machinery is gone; `logs` is a
   journalctl delegate. `ExecStart` points at the stable bin symlink, so
   `brew upgrade` + `pocket-agent-service restart` applies the new version.
+- Under a service stdout is a pipe, not a TTY: `_draw_status` skips the status
+  block entirely (the in-place redraw would be escape-code noise in the
+  journal) and the `client.stop_hint` line is gated on `stderr.isatty()` —
+  "Ctrl+C in this window" is meaningless there.
 - Extra bot arguments are NOT passed through anymore — edit `ExecStart` in the
   unit file and restart.
 

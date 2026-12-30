@@ -504,7 +504,10 @@ async def main():
 
     logger.info("Bot running and working (in %s)", config.SANDBOX_ROOT)
     ui_log(i18n.t("client.running"))
-    ui_log(i18n.t("client.stop_hint"))
+    # The hint says "Ctrl+C in this window" — meaningless under a service,
+    # where stderr is a pipe to journald (stop = `pocket-agent-service stop`).
+    if sys.stderr.isatty():
+        ui_log(i18n.t("client.stop_hint"))
 
     # Background attachment cleanup (no-op when ATTACH_MAX_AGE_HOURS <= 0).
     sweep_task = asyncio.create_task(_attach_sweep_loop(stop_status))

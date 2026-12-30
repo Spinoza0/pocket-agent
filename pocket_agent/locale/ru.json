@@ -68,7 +68,7 @@
   "handlers.run_error": "Ошибка агента (код {code})",
   "handlers.select_project": "Сначала выбери проект: /list или /new <имя>",
   "handlers.download_fail": "Не удалось скачать {kind}: {e}",
-  "handlers.unknown_attach": "🤖 Не могу обработать: {kind}.",
+  "handlers.unknown_attach": "Не могу обработать: {kind}.",
   "runner.dir_not_exists": "Каталог не существует: {path}",
   "runner.prompt_too_long": "Промпт слишком длинный ({len} символов)",
   "runner.files_attached": "\n\nФайлы (приложены): {refs}",

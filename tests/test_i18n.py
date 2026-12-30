@@ -139,5 +139,22 @@ class TestEnsureAvailable(I18nTestCase):
         self.assertIn("No language files found", str(ctx.exception))
 
 
+class TestNoDoubleBotEmoji(unittest.TestCase):
+    """reply._reply prefixes every text with 🤖, so no locale value may carry it too."""
+
+    def test_no_locale_value_starts_with_bot_emoji(self):
+        from pocket_agent import reply
+        root = Path(__file__).resolve().parent.parent / "pocket_agent" / "locale"
+        for lang_file in sorted(root.glob("*.json")):
+            data = json.loads(lang_file.read_text(encoding="utf-8"))
+            for key, value in data.items():
+                if isinstance(value, str):
+                    self.assertFalse(
+                        value.startswith(reply._BOT_EMOJI),
+                        f"{lang_file.name}:{key} starts with {reply._BOT_EMOJI} "
+                        f"— _reply would double it",
+                    )
+
+
 if __name__ == "__main__":
     unittest.main()
