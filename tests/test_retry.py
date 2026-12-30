@@ -98,9 +98,7 @@ class TestStartWithRetry(unittest.TestCase):
         # the server is gone — retrying won't help, so _start_with_retry raises
         # without looping/backoff.
         seen = []
-        errs = []
-        with mock.patch.object(client, "ui_log", lambda s: seen.append(s)), \
-             mock.patch.object(client, "_report_run_error", lambda n: errs.append(n)):
+        with mock.patch.object(client, "log_line", lambda s: seen.append(s)):
 
             class AlwaysFail:
                 async def start(self):
@@ -108,7 +106,7 @@ class TestStartWithRetry(unittest.TestCase):
 
             with self.assertRaises(ConnectionError):
                 asyncio.run(client._start_with_retry(AlwaysFail()))
-        self.assertTrue(errs, "no error reported")
+        self.assertTrue(seen, "no diagnostic was shown to the user")
 
     def test_keyboard_interrupt_propagates(self):
         class Hang:

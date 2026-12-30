@@ -1,19 +1,21 @@
 #!/bin/bash
 # ================================================================
-# pocket-agent-service — run the bot as a systemd user service.
+# pocket-agent-service — run the bot as a system service.
 #
-# What it does:
-#   install          preflight checks, write the unit file
-#                    (~/.config/systemd/user/pocket-agent.service),
-#                    enable it and (re)start it
-#   uninstall        stop, disable and remove the unit
-#   start|stop|restart   delegate to systemctl --user
-#   status           systemctl --user status
-#   logs             journalctl --user -u pocket-agent -f
+# Linux:   systemd user unit (~/.config/systemd/user/pocket-agent.service);
+#          the bot's output goes to journald (rotated and capped by the system).
+# macOS:   launchd LaunchAgent (~/Library/LaunchAgents/com.pocket-agent.plist);
+#          the bot's output goes to ~/Library/Logs/pocket-agent.log.
 #
-# The unit points at the stable `pocket-agent` launcher, so a brew
-# upgrade + `restart` applies the new version. The bot's output goes to
-# journald (the system rotates and caps it); there is no log file.
+# The OS is detected with `uname -s`; every command has the same interface:
+#   install          preflight checks, write the service file, start it
+#   uninstall        stop, remove and unload the service
+#   start|stop|restart   start / stop / restart the service
+#   status           show the service state
+#   logs             follow the log output (journalctl / tail -f)
+#
+# The service points at the stable `pocket-agent` launcher, so a brew
+# upgrade + `restart` applies the new version.
 #
 # Preflight (before install) refuses and reports the problem when:
 #   - config.env is missing (run pocket-agent-setup);
@@ -32,9 +34,19 @@ source "$DIR/lib/env.sh"
 RUN_DIR="${HOME}/.pocket-agent"
 SESSION_FILE="$RUN_DIR/${SESSION_NAME:-pocket-agent}.session"
 
+OS="$(uname -s)"
+
+# systemd (Linux)
 UNIT="pocket-agent.service"
 UNIT_DIR="$HOME/.config/systemd/user"
 UNIT_PATH="$UNIT_DIR/$UNIT"
+
+# launchd (macOS)
+LABEL="com.pocket-agent"
+PLIST_DIR="$HOME/Library/LaunchAgents"
+PLIST_PATH="$PLIST_DIR/$LABEL.plist"
+LOG_FILE="$HOME/Library/Logs/pocket-agent.log"
+DOMAIN="gui/$(id -u)"
 
 _preflight() {
     # 1. config.env — in one of the two places (same lookup as the launcher).
@@ -70,11 +82,9 @@ _preflight() {
     return 0
 }
 
-cmd_install() {
-    _preflight || exit 1
-
-    # A bot started outside the unit would trip the single-instance check —
-    # stop it first (TERM, then KILL after 15 s).
+# A bot started outside the service would trip the single-instance check —
+# stop it first (TERM, then KILL after 15 s).
+_stop_external() {
     local ext
     ext="$(pgrep -f -- "-m pocket_agent" 2>/dev/null | head -1 || true)"
     if [ -n "$ext" ]; then
@@ -90,21 +100,40 @@ cmd_install() {
             sleep 1
         fi
     fi
+}
 
-    # The stable launcher path: the bin symlink survives brew upgrades.
-    # Fall back to a source checkout's own launcher.
-    local launcher bin_dir sbin_dir
+# The stable launcher path: the bin symlink survives brew upgrades.
+# Fall back to a source checkout's own launcher.
+_resolve_launcher() {
+    local launcher
     launcher="$(command -v pocket-agent 2>/dev/null || true)"
     [ -n "$launcher" ] || launcher="$DIR/pocket-agent"
     if [ ! -x "$launcher" ]; then
         echo "$(lib_msg service.no_launcher)" | sed "s|{file}|$DIR/pocket-agent|"
         exit 1
     fi
-    bin_dir="$(dirname "$launcher")"
-    sbin_dir="$(dirname "$bin_dir")/sbin"
+    LAUNCHER="$launcher"
+}
 
+cmd_install() {
+    _preflight || exit 1
+    _stop_external
+    _resolve_launcher
+
+    if [ "$OS" = "Darwin" ]; then
+        _install_darwin
+    else
+        _install_linux
+    fi
+}
+
+_install_linux() {
     # The agent command must resolve from the service's environment, so the
     # unit gets an explicit PATH (systemd user services see a minimal one).
+    local bin_dir sbin_dir
+    bin_dir="$(dirname "$LAUNCHER")"
+    sbin_dir="$(dirname "$bin_dir")/sbin"
+
     mkdir -p "$UNIT_DIR"
     local lang_line=""
     [ -n "${LANG:-}" ] && lang_line="Environment=LANG=$LANG"
@@ -122,7 +151,7 @@ Type=exec
 WorkingDirectory=%h
 Environment=PATH=$bin_dir:$sbin_dir:%h/.local/bin:%h/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 $lang_line
-ExecStart=$launcher
+ExecStart=$LAUNCHER
 Restart=on-failure
 RestartSec=5
 
@@ -141,26 +170,129 @@ EOF
     fi
 }
 
+_install_darwin() {
+    # The agent command must resolve from the service's environment, so the
+    # plist gets an explicit PATH (launchd agents see a minimal one).
+    local bin_dir
+    bin_dir="$(dirname "$LAUNCHER")"
+
+    mkdir -p "$PLIST_DIR" "$HOME/Library/Logs"
+    local lang_line=""
+    [ -n "${LANG:-}" ] && lang_line="        <key>LANG</key>
+        <string>$LANG</string>"
+    cat >"$PLIST_PATH" <<EOF
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>$LABEL</string>
+    <key>ProgramArguments</key>
+    <array><string>$LAUNCHER</string></array>
+    <key>WorkingDirectory</key><string>$HOME</string>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>PATH</key><string>$bin_dir:$HOME/.local/bin:$HOME/bin:/opt/homebrew/bin:/opt/homebrew/sbin:/usr/local/bin:/usr/local/sbin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+$lang_line
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key>
+    <dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>5</integer>
+    <key>StandardOutPath</key><string>$LOG_FILE</string>
+    <key>StandardErrorPath</key><string>$LOG_FILE</string>
+</dict>
+</plist>
+EOF
+
+    # Re-bootstrap: bootout removes a previous copy (errors when not loaded).
+    launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
+
+    echo "$(lib_msg service.installed_darwin)" | sed "s|{name}|$(basename "$0")|"
+}
+
 cmd_uninstall() {
-    if [ ! -f "$UNIT_PATH" ]; then
-        echo "$(lib_msg service.not_installed)" | sed "s|{unit}|$UNIT_PATH|"
-        return 0
+    if [ "$OS" = "Darwin" ]; then
+        if [ ! -f "$PLIST_PATH" ]; then
+            echo "$(lib_msg service.not_installed)" | sed "s|{unit}|$PLIST_PATH|"
+            return 0
+        fi
+        launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+        rm -f "$PLIST_PATH"
+    else
+        if [ ! -f "$UNIT_PATH" ]; then
+            echo "$(lib_msg service.not_installed)" | sed "s|{unit}|$UNIT_PATH|"
+            return 0
+        fi
+        systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
+        rm -f "$UNIT_PATH"
+        systemctl --user daemon-reload
     fi
-    systemctl --user disable --now "$UNIT" >/dev/null 2>&1 || true
-    rm -f "$UNIT_PATH"
-    systemctl --user daemon-reload
     echo "$(lib_msg service.uninstalled)"
+}
+
+cmd_start() {
+    if [ "$OS" = "Darwin" ]; then
+        # kickstart starts a loaded service; bootstrap loads it when not loaded.
+        if ! launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+            launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
+        else
+            launchctl kickstart "$DOMAIN/$LABEL"
+        fi
+    else
+        systemctl --user start "$UNIT"
+    fi
+}
+
+cmd_stop() {
+    if [ "$OS" = "Darwin" ]; then
+        launchctl bootout "$DOMAIN/$LABEL" 2>/dev/null || true
+    else
+        systemctl --user stop "$UNIT"
+    fi
+}
+
+cmd_restart() {
+    if [ "$OS" = "Darwin" ]; then
+        if ! launchctl print "$DOMAIN/$LABEL" >/dev/null 2>&1; then
+            launchctl bootstrap "$DOMAIN" "$PLIST_PATH"
+        else
+            launchctl kickstart -k "$DOMAIN/$LABEL"
+        fi
+    else
+        systemctl --user restart "$UNIT"
+    fi
+}
+
+cmd_status() {
+    if [ "$OS" = "Darwin" ]; then
+        launchctl print "$DOMAIN/$LABEL" 2>/dev/null \
+            | grep -E "state =|last exit code|runs =" \
+            || echo "Service is not loaded: pocket-agent-service install"
+    else
+        systemctl --user status "$UNIT"
+    fi
+}
+
+cmd_logs() {
+    if [ "$OS" = "Darwin" ]; then
+        mkdir -p "$HOME/Library/Logs"
+        touch "$LOG_FILE"
+        tail -n 40 -f "$LOG_FILE"
+    else
+        journalctl --user -u "$UNIT" -n 40 -f
+    fi
 }
 
 cmd="${1:-}"
 case "$cmd" in
     install)   cmd_install ;;
     uninstall) cmd_uninstall ;;
-    start)     systemctl --user start "$UNIT" ;;
-    stop)      systemctl --user stop "$UNIT" ;;
-    restart)   systemctl --user restart "$UNIT" ;;
-    status)    systemctl --user status "$UNIT" ;;
-    logs)      journalctl --user -u "$UNIT" -n 40 -f ;;
+    start)     cmd_start ;;
+    stop)      cmd_stop ;;
+    restart)   cmd_restart ;;
+    status)    cmd_status ;;
+    logs)      cmd_logs ;;
     *)
         echo "$(lib_msg service.usage)" | sed "s|{name}|$(basename "$0")|"
         exit 1

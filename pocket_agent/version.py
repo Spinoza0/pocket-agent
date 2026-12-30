@@ -4,4 +4,4 @@ Kept separate from config.py so a release version can be bumped without
 touching the configuration.
 """
 
-BOT_VERSION: str = "0.23.2"
+BOT_VERSION: str = "0.24.0"

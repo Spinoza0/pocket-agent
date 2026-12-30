@@ -15,17 +15,18 @@ from pyrogram.types import PhoneNumberAuthenticationSettings
 
 from . import access, config, i18n
 from .attach import _fmt_bytes, sweep_old_attachments
-from .log import log_filename, maybe_cleanup_old_logs, parse_no_proxy, parse_log_flag, setup_logging
+from .errors import _friendly
+from .log import (log_filename, log_line, maybe_cleanup_old_logs,
+                  parse_no_proxy, parse_log_flag, setup_logging)
 from .process import _active_tasks, acquire_single_instance
-from .retry import _retry_backoff_delay
 from .handlers import on_all_message
 
 
 def _restore_terminal() -> None:
     """Put stdin back into the canonical (line-buffered, echoed) mode.
 
-    A previous run that was killed while curses/rich owned the terminal can leave
-    it in raw mode, which makes input() echo control chars (e.g. "y^M") and the
+    A previous run killed while it owned the terminal (raw mode) can leave it
+    that way, which makes input() echo control chars (e.g. "y^M") and the
     prompt look shifted. Reset only if stdin is a real tty, and never raise.
     """
     if not sys.stdin.isatty():
@@ -38,19 +39,7 @@ def _restore_terminal() -> None:
         termios.tcsetattr(sys.stdin.fileno(), termios.TCSANOW, attrs)
     except Exception:
         pass
-from .status import (
-    _STATUS_FILTER,
-    _STATUS_PREV_LINES,
-    _friendly,
-    _report_run_error,
-    _status_loop,
-    _use_color,
-    ui_active,
-    ui_close,
-    ui_init,
-    ui_log,
-    ui_redirect_stdout,
-)
+
 
 # Bot events (start/stop, commands, agent launch, errors) — to the log file.
 logger = logging.getLogger("pocket_agent")
@@ -196,31 +185,26 @@ async def _with_timeout(coro, timeout):
 
 
 async def _ensure_authorized(app):
-    """Make sure the Telegram session is authorized once the live console is up.
+    """Make sure the Telegram session is valid before starting.
 
-    Called AFTER ui_init(): the bot is already showing its status, so a network
-    stall does not look like a silent hang. A dead session (AUTH_KEY_UNREGISTERED
-    — Telegram rejected the stored key) is not a network problem: retrying won't
-    help. Here we detect it, clear the stale record and let Pyrogram re-authorize
-    interactively. Because the login code prompt must be readable from stdin, we
-    temporarily LEAVE the live console (ui_close), ask for the code in the normal
-    terminal, then re-enter (ui_init) and carry on.
+    A dead session (AUTH_KEY_UNREGISTERED — Telegram rejected the stored key) is
+    not a network problem: retrying won't help. Here we detect it, clear the
+    stale record and let Pyrogram re-authorize interactively (the login code is
+    read from stdin in _start_with_retry).
 
-    On a network failure we do NOT block here — _start_with_retry handles it in
-    the live console. We only act when the session itself is invalid.
+    On a network failure we do NOT block here — the caller reports it and stops,
+    not hangs. We only act when the session itself is invalid.
     """
     auth_needed = False
     has_user_id = False
     try:
-        with ui_redirect_stdout():
-            await _with_timeout(app.connect(), config.CONNECT_TIMEOUT)
+        await _with_timeout(app.connect(), config.CONNECT_TIMEOUT)
         has_user_id = bool(await app.storage.user_id())
         if has_user_id:
             # A stored user id means Pyrogram thinks it's authorized; a real
             # auth-probe (GetState) reveals whether Telegram actually accepts the
             # key. Raises AuthKeyUnregistered if the session was revoked.
-            with ui_redirect_stdout():
-                await app.invoke(raw.functions.updates.GetState())
+            await app.invoke(raw.functions.updates.GetState())
     except AuthKeyUnregistered:
         # The stored key is no longer registered on Telegram. Drop it here while
         # the storage is still open — `disconnect()` below closes the sqlite DB,
@@ -281,9 +265,7 @@ async def _start_with_retry(app, *, needs_auth: bool = False):
     When `needs_auth` is True the session was just discarded and `start()` runs
     `authorize()`, which waits for the user to type a login code from stdin. That
     must NOT be cut off by CONNECT_TIMEOUT, so the timeout is skipped in that
-    case — `_ensure_authorized` already proved the network is reachable. The full
-    -screen live console is briefly closed (ui_close/ui_init) around it so the
-    code prompt and Ctrl+C reach the real terminal, not the live region.
+    case — `_ensure_authorized` already proved the network is reachable.
 
     Ctrl+C propagates: KeyboardInterrupt/CancelledError are BaseException and we
     don't catch them, so the app closes as usual.
@@ -291,18 +273,11 @@ async def _start_with_retry(app, *, needs_auth: bool = False):
     try:
         if needs_auth:
             # Authorization prompts for the login code interactively; no timeout
-            # on it. Leave the rich live console first (ui_close): the code prompt
-            # must be read from the real stdin and Ctrl+C must reach it, which the
-            # full-screen live region would otherwise swallow. Re-enter after.
-            ui_close()
-            try:
-                # While the code is read from stdin, one Ctrl+C must quit the bot
-                # instantly, not stall on the input() worker thread (see
-                # _immediate_sigint_exit) — otherwise it takes several presses.
-                with _immediate_sigint_exit():
-                    await app.start()
-            finally:
-                ui_init()
+            # on it. One Ctrl+C must quit the bot instantly, not stall on the
+            # input() worker thread (see _immediate_sigint_exit) — otherwise it
+            # takes several presses.
+            with _immediate_sigint_exit():
+                await app.start()
         else:
             await _with_timeout(app.start(), config.CONNECT_TIMEOUT)
         logger.info("Connected to Telegram")
@@ -317,9 +292,7 @@ async def _start_with_retry(app, *, needs_auth: bool = False):
         # Telegram unreachable (hung proxy, or direct DC down). We already know
         # the network was up a moment ago, so it just died — retrying won't help.
         logger.error("Could not connect to Telegram: %s", _friendly(str(e)))
-        note = i18n.t("client.connect_fail", limit=1, friendly=_friendly(str(e)))
-        ui_log(note)
-        _report_run_error(note)
+        log_line(i18n.t("client.connect_fail", friendly=_friendly(str(e))))
         raise
 
 
@@ -357,9 +330,8 @@ async def main():
 
     # Logging (issue #12): enabled by the --log[=level] flag. By default (no flag)
     # we don't write; on an interactive launch without a log but with existing
-    # logs — offer to delete the old ones. This runs BEFORE the live console so
-    # the "delete old logs?" prompt (an interactive input) appears in the normal
-    # terminal, not inside the alt-screen region the live console owns.
+    # logs — offer to delete the old ones (an interactive prompt, before the bot
+    # connects).
     log_enabled, log_level = parse_log_flag(sys.argv)
     log_path = None
     if log_enabled:
@@ -369,14 +341,10 @@ async def main():
     else:
         maybe_cleanup_old_logs()
 
-    # Interactive console comes on FIRST, so a network/auth stall shows a status
-    # line instead of a silent hang; the "no_proxy" hint and diagnostics are
-    # visible from the start. Auth prompts later briefly leave this console.
     use_proxy = not parse_no_proxy(sys.argv)
-    ui_init()
     if not use_proxy and config.PROXY:
         logger.warning("--no-proxy: ignoring configured proxy, connecting directly")
-        ui_log(i18n.t("client.no_proxy"))
+        log_line(i18n.t("client.no_proxy"))
 
     app = None
     try:
@@ -387,11 +355,7 @@ async def main():
         # with a traceback and an empty log.
         friendly = _friendly(str(e))
         logger.error("Invalid Telegram proxy: %s", friendly)
-        msg = i18n.t("client.connect_proxy_bad", friendly=friendly)
-        _report_run_error(msg)
-        ui_close()
-        sys.stdout.write("\n" + msg + "\n")
-        sys.stdout.flush()
+        log_line(i18n.t("client.connect_proxy_bad", friendly=friendly))
         return
 
     # Important: use filters.all, not filters.INCOMING.
@@ -406,26 +370,20 @@ async def main():
     # hung processes and yields a mess of answers instead of a clear timeout.
     app.on_message(filters.all & ~filters.service)(on_all_message)
 
-    # Intercept Pyrogram logs (connection errors/retries) so the console shows a
-    # single status line instead of a flood on stderr.
-    _STATUS_FILTER.install()
-
     # run.sh already showed the config.env path (==> config.env). Here we print the
     # projects root and the sandbox directory in a row, so it's clear what's where.
-    ui_log(i18n.t("client.root", path=config.PROJECTS_ROOT))
-    ui_log(i18n.t("client.sandbox_dir", cmd=config.SANDBOX_COMMAND, path=config.SANDBOX_ROOT))
+    log_line(i18n.t("client.root", path=config.PROJECTS_ROOT))
+    log_line(i18n.t("client.sandbox_dir", cmd=config.SANDBOX_COMMAND, path=config.SANDBOX_ROOT))
     mt_state = i18n.t("client.proxy_set") if config.PROXY else i18n.t("client.proxy_unset")
-    ui_log(i18n.t("client.proxy", state=mt_state))
-    ui_log(i18n.t("client.agent_cmd", cmd=f"{config.AGENT_COMMAND} {config.COMMAND_ARGS}".strip()))
+    log_line(i18n.t("client.proxy", state=mt_state))
+    log_line(i18n.t("client.agent_cmd", cmd=f"{config.AGENT_COMMAND} {config.COMMAND_ARGS}".strip()))
 
-    # Re-authorize a dead session in the live console (a dead key is not fixable
-    # by retrying). This briefly leaves the live console to ask for the login
-    # code, then re-enters and keeps running. Ctrl+C here (while connecting or
-    # waiting for the code) exits cleanly, not with a traceback.
+    # Re-authorize a dead session (a dead key is not fixable by retrying): the
+    # login code is prompted interactively if needed. Ctrl+C here (while
+    # connecting or waiting for the code) exits cleanly, not with a traceback.
     try:
         needs_auth = await _ensure_authorized(app)
     except KeyboardInterrupt:
-        ui_close()
         return
     except (AuthKeyUnregistered, SessionPasswordNeeded, EOFError) as e:
         # Re-authorization did not succeed (e.g. the user aborted or the code was
@@ -433,9 +391,7 @@ async def main():
         # e.g. a non-interactive launch). Show the reason and exit, not silently.
         msg = i18n.t("client.connect_auth", friendly=_friendly(str(e)))
         logger.error("Telegram authorization failed: %s", _friendly(str(e)))
-        ui_close()
-        sys.stdout.write("\n" + msg + "\n")
-        sys.stdout.flush()
+        log_line(msg)
         return
     except (TimeoutError, OSError, ConnectionError):
         # Telegram's server is unreachable (hung proxy, or the DC down with
@@ -443,53 +399,29 @@ async def main():
         # authorize; retrying won't help. Show a clear message and stop.
         msg = i18n.t("client.connect_no_server", secs=round(config.CONNECT_TIMEOUT))
         logger.error("Telegram server unreachable after %ss", round(config.CONNECT_TIMEOUT))
-        _report_run_error(msg)
-        ui_close()
-        sys.stdout.write("\n" + msg + "\n")
-        sys.stdout.flush()
+        log_line(msg)
         return
 
-    # start() — connect to Telegram (incl. login). On a network failure we don't
-    # crash with a traceback, but print a short message and retry with a growing
-    # pause. Ctrl+C interrupts the pause.
-    # The status loop runs DURING the connection attempts (not only after a
-    # successful connect), so the "Working"/"❌ Error" block and any diagnostic
-    # are visible on screen while the bot tries to reach Telegram — not blank.
-    stop_status = asyncio.Event()
-    status_task = asyncio.create_task(_status_loop(stop_status))
-    with ui_redirect_stdout():
-        try:
-            await _start_with_retry(app, needs_auth=needs_auth)
-        except (TimeoutError, OSError, ConnectionError):
-            # All retry attempts were exhausted (e.g. a dead proxy, or direct
-            # connection unavailable with --no-proxy). The reason was already
-            # printed by _start_with_retry; exit cleanly, not with a traceback.
-            stop_status.set()
-            status_task.cancel()
-            ui_close()
-            sys.stdout.write("\n")
-            sys.stdout.flush()
-            return
-        except Exception as e:
-            # Any other Telegram-side failure (e.g. a dead session). The right
-            # guide depends on the cause: auth -> re-authenticate, else a generic
-            # unexpected-stop message. Either way the reason is shown, not silent.
-            if isinstance(e, (AuthKeyUnregistered, SessionPasswordNeeded)):
-                msg = i18n.t("client.connect_auth", friendly=_friendly(str(e)))
-            else:
-                msg = i18n.t("client.connect_unexpected", friendly=_friendly(str(e)))
-            logger.error("Bot stopped: unexpected Telegram error: %s", _friendly(str(e)))
-            _report_run_error(msg)
-            ui_log(msg)
-            stop_status.set()
-            status_task.cancel()
-            ui_close()
-            # The live-console frame is torn down, so the buffered ui_log lines may
-            # not have been painted. Write the reason directly to the real terminal
-            # (not sys.stdout, still redirected into rich) so it is never lost.
-            sys.__stdout__.write("\n" + msg + "\n")
-            sys.__stdout__.flush()
-            return
+    # start() — connect to Telegram (incl. login). On a failure we don't crash
+    # with a traceback, but log a short message and exit cleanly.
+    try:
+        await _start_with_retry(app, needs_auth=needs_auth)
+    except (TimeoutError, OSError, ConnectionError):
+        # All attempts were exhausted (e.g. a dead proxy, or direct connection
+        # unavailable with --no-proxy). The reason was already printed by
+        # _start_with_retry; exit cleanly, not with a traceback.
+        return
+    except Exception as e:
+        # Any other Telegram-side failure (e.g. a dead session). The right
+        # guide depends on the cause: auth -> re-authenticate, else a generic
+        # unexpected-stop message. Either way the reason is shown, not silent.
+        if isinstance(e, (AuthKeyUnregistered, SessionPasswordNeeded)):
+            msg = i18n.t("client.connect_auth", friendly=_friendly(str(e)))
+        else:
+            msg = i18n.t("client.connect_unexpected", friendly=_friendly(str(e)))
+        logger.error("Bot stopped: unexpected Telegram error: %s", _friendly(str(e)))
+        log_line(msg)
+        return
 
     # Identify the owner account (the one the bot runs under). Prompt headers
     # and quote lines mark the owner's messages (access.author_label), so the
@@ -503,34 +435,21 @@ async def main():
         logger.warning("Could not identify the owner account: %s", _friendly(str(e)))
 
     logger.info("Bot running and working (in %s)", config.SANDBOX_ROOT)
-    ui_log(i18n.t("client.running"))
+    log_line(i18n.t("client.running"))
     # The hint says "Ctrl+C in this window" — meaningless under a service,
-    # where stderr is a pipe to journald (stop = `pocket-agent-service stop`).
+    # where stderr is a pipe to the service log (stop = `pocket-agent-service stop`).
     if sys.stderr.isatty():
-        ui_log(i18n.t("client.stop_hint"))
+        log_line(i18n.t("client.stop_hint"))
 
     # Background attachment cleanup (no-op when ATTACH_MAX_AGE_HOURS <= 0).
-    sweep_task = asyncio.create_task(_attach_sweep_loop(stop_status))
+    stop = asyncio.Event()
+    sweep_task = asyncio.create_task(_attach_sweep_loop(stop))
 
     # idle() — keep the process alive until SIGINT/SIGTERM.
     try:
         await pyrogram.idle()
     finally:
-        # Stop the status loop and exit cleanly.
-        stop_status.set()
-        status_task.cancel()
         sweep_task.cancel()
-        # Newline after the last status block — otherwise the next output
-        # (traceback, shell prompt) would stick to the last block line.
-        if ui_active():
-            # curses was on: restore the terminal, then leave a blank line so the
-            # shell prompt doesn't stick to the last screen row.
-            ui_close()
-            sys.stdout.write("\n")
-            sys.stdout.flush()
-        else:
-            sys.stdout.write("\n" * (_STATUS_PREV_LINES + 1))
-            sys.stdout.flush()
         # Clean shutdown: cancel the background tasks (they may be stuck on
         # the agent) and silence Pyrogram. Otherwise asyncio.run can't finish the
         # event loop while those tasks are alive, and Ctrl+C "doesn't work".

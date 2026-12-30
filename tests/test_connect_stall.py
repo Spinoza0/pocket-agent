@@ -25,33 +25,21 @@ class TestConnectStallAbort(unittest.TestCase):
         async def run():
             config.CONNECT_TIMEOUT = 1.0  # short for the test
             seen = []
-            status_errs = []
 
-            # Keep the backoff instant so the whole retry loop finishes fast and
-            # we can assert on the diagnostic without waiting a real backoff.
-            def fast_backoff(attempt):
-                return 0.1
-
-            with mock.patch.object(client, "ui_log", lambda s: seen.append(s)), \
-                 mock.patch.object(client, "_use_color", lambda: False), \
-                 mock.patch.object(config, "RETRY_LIMIT", 2), \
-                 mock.patch.object(client, "_report_run_error",
-                                   lambda note: status_errs.append(note)), \
-                 mock.patch.object(client, "_retry_backoff_delay", fast_backoff):
-                # After RETRY_LIMIT stalls it re-raises, as in production.
+            with mock.patch.object(client, "log_line", lambda s: seen.append(s)), \
+                 mock.patch.object(config, "RETRY_LIMIT", 2):
+                # The stalled start() is cut off by CONNECT_TIMEOUT and re-raised,
+                # as in production.
                 with self.assertRaises(asyncio.TimeoutError):
                     await asyncio.wait_for(
                         client._start_with_retry(_HangApp()), timeout=5.0
                     )
-            return seen, status_errs
+            return seen
 
-        out, status_errs = asyncio.run(run())
+        out = asyncio.run(run())
         # A diagnostic about the stalled connection was shown to the user.
         # Language depends on BOT_LANG, so just require non-empty diagnostics.
         self.assertTrue(out, "no diagnostic was shown to the user")
-        # The stall was also pushed to the status bar so it is visible
-        # during the connection attempts, not only after they finish.
-        self.assertTrue(status_errs, "stall not reported to the status bar")
 
 
 class _AuthApp:
@@ -67,12 +55,8 @@ class TestConnectAuthError(unittest.TestCase):
     def test_auth_error_not_retried_and_reported(self):
         # A dead session must NOT be retried (auth can't be fixed by retrying).
         # _start_with_retry raises immediately; main() shows the re-auth message.
-        with mock.patch.object(client, "_use_color", lambda: False), \
-             mock.patch.object(client, "_retry_backoff_delay",
-                               lambda attempt: (_ for _ in ()).throw(
-                                   AssertionError("auth must not be retried"))):
-            with self.assertRaises(Exception):
-                asyncio.run(client._start_with_retry(_AuthApp()))
+        with self.assertRaises(Exception):
+            asyncio.run(client._start_with_retry(_AuthApp()))
 
 
 class _MemoryStorage:
@@ -149,15 +133,11 @@ class TestEnsureAuthorized(unittest.TestCase):
 
     def test_network_failure_raises_does_not_authorize(self):
         app = _AuthApp2(network_fail=True)
-        with mock.patch.object(client, "ui_close") as ui_close, \
-             mock.patch.object(client, "ui_init") as ui_init, \
-             self.assertRaises(ConnectionError):
+        with self.assertRaises(ConnectionError):
             asyncio.run(client._ensure_authorized(app))
-        # Telegram unreachable: no authorize, no console leave, and the caller
-        # gets the error so main() can print a message and stop, not hang.
+        # Telegram unreachable: no authorize, and the caller gets the error so
+        # main() can print a message and stop, not hang.
         self.assertEqual(app.authorized, 0)
-        ui_close.assert_not_called()
-        ui_init.assert_not_called()
 
 
 class TestWithTimeout(unittest.TestCase):

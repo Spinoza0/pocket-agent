@@ -33,7 +33,7 @@ Telegram account  (userbot)
      │  MTProto client [via PROXY (MTProxy or Web proxy), if set]
      ▼
  pocket_agent/  — package: handlers (handlers), commands (commands), attach (attach),
-                  status (status), backends (claude/opencode), runner (subprocess),
+                  errors (errors), backends (claude/opencode), runner (subprocess),
                   sessions (projects)
      ▼
  runner.py — subprocess: <AGENT_COMMAND> ... (per-backend argv)
@@ -164,20 +164,23 @@ The command creates `.venv`, installs the dependencies (if absent), checks `conf
 
 ### Running as a service
 
-`pocket-agent-service` installs the bot as a systemd **user** service: the bot's output goes to journald (the system rotates and caps it automatically — there is no log file to grow), the service restarts after a crash and starts at boot:
+`pocket-agent-service` installs the bot as a system service — a **systemd user unit** on Linux, a **launchd LaunchAgent** on macOS (the OS is detected automatically; the commands are identical on both):
+
+- **Linux** — the bot's output goes to journald (the system rotates and caps it automatically — there is no log file to grow); the unit restarts after a crash and starts at boot (requires user lingering, see below).
+- **macOS** — the bot's output goes to `~/Library/Logs/pocket-agent.log`; the agent restarts after a crash and starts at login (`~/Library/LaunchAgents/com.pocket-agent.plist`).
 
 ```bash
-pocket-agent-service install      # preflight checks, write ~/.config/systemd/user/pocket-agent.service, enable + start
-pocket-agent-service status       # systemctl --user status
-pocket-agent-service logs         # journalctl --user -u pocket-agent -f
+pocket-agent-service install      # preflight checks, write the service file, start it
+pocket-agent-service status       # service state (systemctl --user / launchctl print)
+pocket-agent-service logs         # follow the log output (journalctl / tail -f)
 pocket-agent-service stop         # stop
 pocket-agent-service restart      # stop + start — applies a new version after brew upgrade
-pocket-agent-service uninstall    # stop, disable and remove the unit
+pocket-agent-service uninstall    # stop, remove and unload the service
 ```
 
 `install` runs the preflight checks and reports the problem WITHOUT installing when: `config.env` is missing (run `pocket-agent-setup`); `AGENT_COMMAND` is empty or not found on `PATH` (the agent is not set up); or the Telegram session file is missing, i.e. the bot is not authorized yet (run `pocket-agent` in a terminal once and enter the confirmation code — a background service cannot answer the login prompt). If a bot already runs outside the service, `install` stops it first (a second instance would be refused).
 
-The unit points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), add them to `ExecStart` in the unit file and restart. Starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
+The service file points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), edit the service file (`ExecStart` in the systemd unit, `ProgramArguments` in the launchd plist) and restart. On Linux, starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
 
 **Logging** is enabled by the `--log[=level]` flag at launch (default off; without a value — only errors):
 
@@ -200,11 +203,11 @@ The bot logs and prints a note when the proxy is skipped.
 
 On the first login the MTProto client requests a confirmation code (arrives in Telegram) and once the 2FA password, if enabled. After that a `pocket-agent.session` is created — a repeat launch doesn't ask to log in.
 
-## Console status
+## Logs and console output
 
-In an interactive terminal the bot runs a small **rich** live console: info/errors scroll on top, a pinned **status line** (`🟢 Working` / `❌ Error: <text>`) sits at the bottom. It is active **from startup**, so a slow/hung connection (detected by `CONNECT_TIMEOUT`) is reported while the bot retries. It reflows on terminal resize; it uses the terminal's alternative screen, so prior terminal history is hidden while the bot runs and restored on exit.
+The bot has no terminal UI: every console message is a plain one-shot line on stderr. Under a service that output is carried by the system journal (Linux: journald; macOS: `~/Library/Logs/pocket-agent.log`) — follow it with `pocket-agent-service logs`. In an interactive terminal the same lines appear on the terminal as they are produced.
 
-When stdout is not a TTY (piped, or a systemd service) the status block is not drawn at all — its in-place redraw would be escape-code noise in the log, and under a service journald already carries the log lines. Log lines still go to stdout/stderr as plain one-shots.
+Detailed file logging is enabled by the `--log[=level]` flag (see above) and lands in `~/.pocket-agent/logs/pocket-agent-<date>.log`.
 
 ## Commands
 

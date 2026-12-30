@@ -31,6 +31,16 @@ def log_dir() -> Path:
     return Path.home() / ".pocket-agent" / "logs"
 
 
+def log_line(line: str) -> None:
+    """Write an ordinary one-line message to stderr.
+
+    The bot has no terminal UI: every console message is a plain line. Under a
+    service (systemd/launchd) stderr goes to the journal / log file.
+    """
+    sys.stderr.write(line.rstrip("\n") + "\n")
+    sys.stderr.flush()
+
+
 def parse_level(value: Optional[str]) -> Optional[int]:
     """Turn the --log value into a logging level.
 
