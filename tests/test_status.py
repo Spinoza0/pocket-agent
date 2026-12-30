@@ -284,6 +284,22 @@ class TestDrawStatus(unittest.TestCase):
         self.assertEqual(st._fit_width("a" * 500)[-1], "…")
         self.assertLess(len(st._fit_width("a" * 500)), 500)
 
+    def test_no_draw_without_tty(self):
+        # Service mode (stdout is a pipe): the in-place redraw would be
+        # escape-code noise in journald, so _draw_status must write nothing.
+        buf: list[str] = []
+        saved_color, saved_prev = st._use_color, st._STATUS_PREV_LINES
+        st._use_color = lambda: False
+        st._STATUS_PREV_LINES = 1
+        orig_write = sys.stdout.write
+        try:
+            sys.stdout.write = buf.append
+            st._draw_status(["🟢 Working [t1]", "❌ Error: failure [t1]"])
+        finally:
+            sys.stdout.write = orig_write
+            st._use_color, st._STATUS_PREV_LINES = saved_color, saved_prev
+        self.assertEqual(buf, [])
+
     def test_error_lines_puts_time_after_error(self):
         # The timestamp goes right after "Error:", not at the end of the line.
         import time as _t

@@ -68,7 +68,7 @@
   "handlers.run_error": "Agent error (code {code})",
   "handlers.select_project": "First choose a project: /list or /new <name>",
   "handlers.download_fail": "Could not download {kind}: {e}",
-  "handlers.unknown_attach": "🤖 I can't process: {kind}.",
+  "handlers.unknown_attach": "I can't process: {kind}.",
   "runner.dir_not_exists": "Directory does not exist: {path}",
   "runner.prompt_too_long": "Prompt is too long ({len} characters)",
   "runner.files_attached": "\n\nFiles (attached): {refs}",

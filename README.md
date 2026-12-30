@@ -204,7 +204,7 @@ On the first login the MTProto client requests a confirmation code (arrives in T
 
 In an interactive terminal the bot runs a small **rich** live console: info/errors scroll on top, a pinned **status line** (`🟢 Working` / `❌ Error: <text>`) sits at the bottom. It is active **from startup**, so a slow/hung connection (detected by `CONNECT_TIMEOUT`) is reported while the bot retries. It reflows on terminal resize; it uses the terminal's alternative screen, so prior terminal history is hidden while the bot runs and restored on exit.
 
-When stdout is not a TTY (piped, or `--log` in the background) the live console is disabled and the bot falls back to plain one-shot lines without an in-place redraw, so nothing is ever erased. Status text carries a date/time; the `🟢`/`❌` icon reflects only the up-to-date state.
+When stdout is not a TTY (piped, or a systemd service) the status block is not drawn at all — its in-place redraw would be escape-code noise in the log, and under a service journald already carries the log lines. Log lines still go to stdout/stderr as plain one-shots.
 
 ## Commands
 
