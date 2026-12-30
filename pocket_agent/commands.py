@@ -1,14 +1,17 @@
-"""Bot command handling: /start /list /switch /new /status /kill /clean /help.
+"""Bot command handling: /start /list /switch /new /status /kill /clear /help.
 
 Plus the attachment-cleanup commands (/clearattach, /attachsize), called both
-directly and automatically from /clear (see handlers.on_chat).
+directly and automatically from /clear (see handlers.on_chat). "/clear all" —
+a full root reset (attachments + the bot's agent sessions) — is routed here
+from handlers (plain "/clear" stays an agent prompt).
 """
 
+import asyncio
 from pathlib import Path
 
 from pyrogram.types import Message
 
-from . import config, i18n, sandbox
+from . import backends, config, i18n, sandbox
 from .runner import format_command_hint
 from .sessions import is_safe_project_name, store
 from .access import _author
@@ -20,7 +23,7 @@ from .reply import _mask_cwd, _reply
 # Used to validate that SANDBOX_COMMAND never shadows a bot command (see setup.py).
 RESERVED_COMMANDS = {
     "start", "help", "list", "switch", "new", "status", "config",
-    "kill", "clearattach", "attachsize",
+    "kill", "clear", "clearattach", "attachsize",
 }
 
 
@@ -145,6 +148,15 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
             await _clear_attach_all(message, root, user_id)
         else:
             await _clear_attach(message, active, sandbox=sandbox, root=str(root))
+
+    elif cmd == "/clear":
+        # Plain "/clear" is routed to the agent in handlers (the agent resets
+        # its own context); only "/clear all" reaches here — or a caption
+        # command, which gets the hint instead of a silent drop.
+        if len(parts) > 1 and parts[1].lower() == "all":
+            await _clear_all(message, root, user_id)
+        else:
+            await _reply(message, i18n.t("cmd.clear_hint"))
 
     elif cmd == "/attachsize":
         if len(parts) > 1 and parts[1].lower() == "all":
@@ -317,22 +329,18 @@ def _attach_dirs(root: Path, user_id: int) -> list[Path]:
     return dirs
 
 
-async def _clear_attach_all(message, root: Path, user_id: int):
-    """/clearattach all: delete the attachments of EVERY project of the root.
+def _delete_all_attachments(root: Path, user_id: int):
+    """Delete EVERY project's attachment folder under root (per DELETE_MODE).
 
-    Same semantics as /clearattach (DELETE_MODE, empty folders included), applied
-    to each project one by one; reports the totals and the cleaned project names.
+    Returns (dirs, file_count, total_bytes, project_names, errors). Shared by
+    /clearattach all and /clear all so both clean identically.
     """
     dirs = _attach_dirs(root, user_id)
-    if not dirs:
-        await _reply(message, i18n.t("cmd.clear_attach_all_none"))
-        return
     mode = (config.DELETE_MODE or "trash").lower()
-    where = i18n.t("cmd.trash") if mode == "trash" else i18n.t("cmd.permanent")
     count = 0
     size = 0
-    names = []
-    errs = []
+    names: list[str] = []
+    errs: list[str] = []
     for d in dirs:
         count += len([p for p in d.rglob("*") if p.is_file()])
         size += _dir_size(d)
@@ -341,10 +349,72 @@ async def _clear_attach_all(message, root: Path, user_id: int):
             _delete_path(d, mode)
         except Exception as e:
             errs.append(f"{d.parent.name}: {e}")
+    return dirs, count, size, names, errs
+
+
+async def _clear_attach_all(message, root: Path, user_id: int):
+    """/clearattach all: delete the attachments of EVERY project of the root.
+
+    Same semantics as /clearattach (DELETE_MODE, empty folders included), applied
+    to each project one by one; reports the totals and the cleaned project names.
+    """
+    dirs, count, size, names, errs = _delete_all_attachments(root, user_id)
+    if not dirs:
+        await _reply(message, i18n.t("cmd.clear_attach_all_none"))
+        return
+    mode = (config.DELETE_MODE or "trash").lower()
+    where = i18n.t("cmd.trash") if mode == "trash" else i18n.t("cmd.permanent")
     msg = i18n.t("cmd.clear_attach_all_done", count=count, size=_fmt_bytes(size),
                  where=where, projects=", ".join(names))
     if errs:
         msg += "\n" + i18n.t("cmd.clear_attach_err", e="; ".join(errs))
+    await _reply(message, msg)
+
+
+async def _clear_all(message, root: Path, user_id: int):
+    """/clear all: reset EVERY project of the current root — attachments plus
+    the bot's agent sessions. TUI/terminal sessions stay untouched: only the
+    ids stored in chat_sessions (all users' state) are deleted. One summary
+    reply; NO agent call — unlike plain /clear, which launches the agent to
+    reset its context (here a fresh session simply starts with the next
+    message, so resetting is pure state work).
+    """
+    bot_sids = store.all_chat_session_ids()
+    projects = store.list_projects(user_id, root=root)
+    deleted: set[str] = set()
+    errors: list[str] = []
+    # One session-list/file-check per project, in parallel: a big root (many
+    # project folders) must not serialize dozens of CLI calls behind one user.
+    results = await asyncio.gather(
+        *[asyncio.to_thread(backends.clear_project_sessions, p, bot_sids)
+          for p in projects],
+        return_exceptions=True,
+    )
+    for p, res in zip(projects, results):
+        if isinstance(res, BaseException):
+            errors.append(f"{p.name}: {res}")
+            continue
+        sids, errs = res
+        deleted |= sids
+        errors += [f"{p.name}: {e}" for e in errs]
+    if deleted:
+        store.prune_chat_sessions(deleted)
+    dirs, count, size, names, att_errs = _delete_all_attachments(root, user_id)
+    errors += att_errs
+    if not deleted and not dirs:
+        await _reply(message, i18n.t("cmd.clear_all_none"))
+        return
+    mode = (config.DELETE_MODE or "trash").lower()
+    where = i18n.t("cmd.trash") if mode == "trash" else i18n.t("cmd.permanent")
+    if dirs:
+        msg = i18n.t("cmd.clear_all_done",
+                     sessions=len(deleted), count=len(dirs), files=count,
+                     size=_fmt_bytes(size), where=where,
+                     projects=", ".join(names))
+    else:
+        msg = i18n.t("cmd.clear_all_sessions_only", sessions=len(deleted))
+    if errors:
+        msg += "\n" + i18n.t("cmd.clear_all_err", e="; ".join(errors))
     await _reply(message, msg)
 
 

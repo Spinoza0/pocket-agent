@@ -216,6 +216,7 @@ When stdout is not a TTY (piped, or `--log` in the background) the live console 
 | `/config KEY=VALUE ...` | Change a live setting (BOT_LANG, AGENT_GENDER, SANDBOX_COMMAND, AUTH_CODE_MODE); with no args — show them and their values |
 | `/kill` | Kill stuck agent processes launched by this bot |
 | `/clear` | Calls `/clearattach` automatically, then clears THIS CHAT's session (other chats keep theirs; the next message starts a new one) |
+| `/clear all` | Reset EVERY project under the current root: attachments + the bot's agent sessions (TUI/terminal sessions untouched); no agent call |
 | `/clearattach` | Delete the current project's downloaded attachments (per `DELETE_MODE`); `all` — of ALL projects |
 | `/attachsize` | Show the count and size of the current project's downloaded attachments; `all` — across ALL projects |
 | `@helpbot <command/text>` | Work in `SANDBOX_ROOT` in any chat (see below) |

@@ -107,6 +107,18 @@ class TestOnAllMessageRouting(unittest.TestCase):
     def test_clear_routes_to_on_chat(self):
         self._run(_msg(text="/clear"), routed=["on_chat"])
 
+    def test_clear_all_routes_to_on_command(self):
+        # "/clear all" is a bot command (root-wide reset, no agent call),
+        # not a prompt for the agent.
+        mocks = self._run(_msg(text="/clear all"), routed=["on_command"])
+        mocks["on_chat"].assert_not_called()
+
+    def test_clear_attach_not_clashing(self):
+        # "/clearattach" starts with "/clear" — it must stay a command,
+        # never reach on_chat as a prompt.
+        mocks = self._run(_msg(text="/clearattach"), routed=["on_command"])
+        mocks["on_chat"].assert_not_called()
+
 
 if __name__ == "__main__":
     unittest.main()
