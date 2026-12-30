@@ -1,34 +1,26 @@
-"""File logging for diagnostics (issue #12).
+"""Logging: everything goes to stderr — the system journal carries it.
 
-By default the bot does not write logs. Logging is enabled by the command-line
-flag `--log[=level]` when running `python -m pocket_agent`. Files land in
-`~/.pocket-agent/logs/`. If the launch is in an interactive terminal (tty)
-without `--log`, and old logs already exist, the bot asks whether to delete
-them (by default — not to delete).
+The bot writes no log files: every log record — bot events (launch, stop,
+owner identification) and Pyrogram connection errors/retries — goes to stderr,
+which under a service is carried by the system journal (journald on Linux,
+~/Library/Logs/pocket-agent.log on macOS). `--log[=level]` only changes the
+journal's verbosity (default INFO). `log_line` writes plain one-shot console
+messages the same way.
 """
 
 from __future__ import annotations
 
 import logging
 import sys
-from datetime import datetime
-from pathlib import Path
-from typing import Optional
 
-from . import i18n
-
-# Log levels available via --log[=level]. The key is uppercased, so both 'info'
+# Log levels available via --log[=level]. The key is lowercased, so both 'info'
 # and 'INFO' are accepted.
 _LEVELS = {"error": logging.ERROR, "warning": logging.WARNING,
            "warn": logging.WARNING, "info": logging.INFO, "debug": logging.DEBUG}
 
-# Loggers routed to the file: our own pocket_agent (bot events) and pyrogram
-# (connection errors/retries). Which ones actually land — the level decides.
-_LOGGERS = ("pocket_agent", "pyrogram")
-
-
-def log_dir() -> Path:
-    return Path.home() / ".pocket-agent" / "logs"
+# Default verbosity: all meaningful events without the per-packet noise (that
+# is DEBUG only).
+_DEFAULT_LEVEL = logging.INFO
 
 
 def log_line(line: str) -> None:
@@ -41,33 +33,6 @@ def log_line(line: str) -> None:
     sys.stderr.flush()
 
 
-def parse_level(value: Optional[str]) -> Optional[int]:
-    """Turn the --log value into a logging level.
-
-    None/empty — ERROR (default). 'info'/'debug'/'error' map accordingly.
-    Unknown values are ignored, returning ERROR (we don't crash).
-    """
-    if not value:
-        return logging.ERROR
-    return _LEVELS.get(value.strip().lower(), logging.ERROR)
-
-
-def parse_log_flag(argv: list[str]) -> tuple[bool, int]:
-    """Parse argv for the --log flag.
-
-    Returns (enabled, level). Supports `--log` (level ERROR) and
-    `--log=info` / `--log=debug` / `--log=error`. The flag can also come as a
-    separate word `--log info` (we don't handle it — we keep it simple, only
-    `--log[=level]`, as documented).
-    """
-    for arg in argv:
-        if arg == "--log":
-            return True, logging.ERROR
-        if arg.startswith("--log="):
-            return True, parse_level(arg[len("--log="):])
-    return False, logging.ERROR
-
-
 def parse_no_proxy(argv: list[str]) -> bool:
     """Parse argv for the --no-proxy flag.
 
@@ -77,76 +42,29 @@ def parse_no_proxy(argv: list[str]) -> bool:
     return "--no-proxy" in argv
 
 
-def setup_logging(level: int, path: Path) -> Path:
-    """Enable file logging for the bot and pyrogram loggers.
+def parse_log_level(argv: list[str]) -> int:
+    """The journal verbosity from the --log[=level] flag.
 
-    Adds a FileHandler to each of _LOGGERS (with its own formatter), setting the
-    level to `level`. Returns the path to the log file.
+    `--log=X` sets the level (case-insensitive; unknown values fall back to the
+    default); a bare `--log` and no flag — the default.
     """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    handler = logging.FileHandler(path, encoding="utf-8")
-    handler.setLevel(level)
-    handler.setFormatter(logging.Formatter(
-        "%(asctime)s %(levelname)-8s %(name)s: %(message)s"
-    ))
-    for name in _LOGGERS:
-        logger = logging.getLogger(name)
-        logger.setLevel(level)
-        logger.addHandler(handler)
-    return path
+    for arg in argv:
+        if arg == "--log":
+            return _DEFAULT_LEVEL
+        if arg.startswith("--log="):
+            return _LEVELS.get(arg[len("--log="):].strip().lower(), _DEFAULT_LEVEL)
+    return _DEFAULT_LEVEL
 
 
-def log_filename() -> Path:
-    """A dated log filename, e.g. pocket-agent-2026-09-15.log."""
-    return log_dir() / f"pocket-agent-{datetime.now():%Y-%m-%d}.log"
+def setup_journal_logging(level: int) -> None:
+    """Route every log record (bot + Pyrogram) to stderr.
 
-
-def old_logs() -> list[Path]:
-    """All existing log files in the directory (if the directory exists)."""
-    d = log_dir()
-    if not d.exists():
-        return []
-    return sorted(p for p in d.glob("pocket-agent-*.log") if p.is_file())
-
-
-def is_tty() -> bool:
-    return sys.stdin.isatty() and sys.stdout.isatty()
-
-
-def _ask_yes_no(prompt: str, default: bool = False) -> bool:
-    """Ask y/n with a default. Only for interactive (tty) launches.
-
-    Read from stdin as bytes and decode with errors=replace, so a terminal that
-    sends non-UTF-8 input can't crash the bot (input() would raise UnicodeDecodeError).
+    basicConfig attaches the handler to the ROOT logger and only when root has
+    none — Pyrogram's loggers propagate to root, so their warnings/errors reach
+    the journal too. Under a service stderr is the journal; there are no files.
     """
-    try:
-        sys.stdout.write(prompt)
-        sys.stdout.flush()
-        answer = sys.stdin.buffer.readline().decode("utf-8", errors="replace").strip().lower()
-    except (EOFError, KeyboardInterrupt):
-        return default
-    if not answer:
-        return default
-    return answer in ("y", "yes")
-
-
-def maybe_cleanup_old_logs() -> None:
-    """If the bot runs without logs but old logs exist — ask about deletion.
-
-    Only done on an interactive launch (tty). By default (or on a non-interactive
-    / background launch) it deletes nothing.
-    """
-    existing = old_logs()
-    if not existing or not is_tty():
-        return
-    n = len(existing)
-    print(i18n.t("log.found_old", n=n, path=log_dir()))
-    if _ask_yes_no(i18n.t("log.ask_delete"), default=False):
-        removed = 0
-        for p in existing:
-            try:
-                p.unlink()
-                removed += 1
-            except OSError:
-                pass
-        print(i18n.t("log.deleted", n=removed))
+    logging.basicConfig(
+        level=level,
+        stream=sys.stderr,
+        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
+    )
