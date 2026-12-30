@@ -18,6 +18,7 @@
   "cmd.status_active": "Активный путь: {path}",
   "cmd.status_session": "Сессия: {sid}",
   "cmd.status_tasks": "Запущено ботом: {tasks} задач, активных: {active}",
+  "cmd.status_log_level": "Уровень логов: {level} (изменить: /config LOG_LEVEL=...)",
   "cmd.killed": "🔪 Закрыто процессов (сессий бота): {killed}",
   "cmd.kill_failed": "\n⚠️ не удалось: {errs}",
   "cmd.clear_attach_none": "Нет скачанных вложений — чистить нечего.",

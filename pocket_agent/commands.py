@@ -117,6 +117,7 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         lines.append(
             i18n.t("cmd.status_tasks", tasks=len(_bot_proc_pids), active=len(_active_tasks))
         )
+        lines.append(i18n.t("cmd.status_log_level", level=config.LOG_LEVEL))
         await _reply(message, "\n".join(lines), cwd=active, show_name=True)
 
     elif cmd == "/config":
