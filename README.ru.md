@@ -34,7 +34,7 @@ Telegram-аккаунт  (userbot)
      │  MTProto-клиент [через PROXY (MTProxy или Web-прокси), если задан]
      ▼
  pocket_agent/  — пакет: хендлеры (handlers), команды (commands), вложения (attach),
-                  статус (status), бэкенды (claude/opencode), запуск (runner),
+                  ошибки (errors), бэкенды (claude/opencode), запуск (runner),
                   проекты (sessions)
      ▼
  runner.py — subprocess: <AGENT_COMMAND> ... (argv зависит от бэкенда)
@@ -165,20 +165,23 @@ pocket-agent    # запуск бота (из PATH, после brew install — 
 
 ### Работа как сервис
 
-`pocket-agent-service` ставит бота как systemd-**пользовательский** сервис: вывод бота идёт в journald (система сама ротирует и ограничивает журнал — растущего файла лога больше нет), сервис перезапускается после падения и стартует при загрузке:
+`pocket-agent-service` ставит бота как системный сервис — **пользовательский юнит systemd** на Linux или **LaunchAgent launchd** на macOS (операционная система определяется автоматически, команды одинаковые):
+
+- **Linux** — вывод бота идёт в journald (система сама ротирует и ограничивает журнал — растущего файла лога больше нет); юнит перезапускается после падения и стартует при загрузке (нужен user-lingering, см. ниже).
+- **macOS** — вывод бота идёт в файл `~/Library/Logs/pocket-agent.log`; агент перезапускается после падения и стартует при входе в систему (`~/Library/LaunchAgents/com.pocket-agent.plist`).
 
 ```bash
-pocket-agent-service install      # проверки, запись ~/.config/systemd/user/pocket-agent.service, enable + запуск
-pocket-agent-service status       # systemctl --user status
-pocket-agent-service logs         # journalctl --user -u pocket-agent -f
+pocket-agent-service install      # проверки, запись файла сервиса, запуск
+pocket-agent-service status       # состояние сервиса (systemctl --user / launchctl print)
+pocket-agent-service logs         # смотреть вывод журнала (journalctl / tail -f)
 pocket-agent-service stop         # остановка
 pocket-agent-service restart      # stop + start — применяет новую версию после brew upgrade
-pocket-agent-service uninstall    # остановка, выключение и удаление юнита
+pocket-agent-service uninstall    # остановка, выгрузка и удаление сервиса
 ```
 
 Перед `install` идут те же проверки, и о проблеме сообщается БЕЗ установки, если: нет `config.env` (запустите `pocket-agent-setup`); `AGENT_COMMAND` пуст или не найден в `PATH` (агент не настроен); отсутствует файл сессии Telegram — бот ещё не авторизован (один раз запустите `pocket-agent` в терминале и введите код подтверждения — фоновый сервис не может ответить на запрос входа). Если бот уже запущен вне сервиса, `install` сначала останавливает его (второй экземпляр иначе был бы отклонён).
 
-Юнит указывает на стабильный ланчер `pocket-agent`, поэтому `brew upgrade` + `pocket-agent-service restart` применяет новую версию. Чтобы передать боту дополнительные аргументы (например, `--log=info`), допишите их в `ExecStart` юнита и выполните restart. Для старта при загрузке один раз включите user-lingering: `sudo loginctl enable-linger $USER`.
+Файл сервиса указывает на стабильный ланчер `pocket-agent`, поэтому `brew upgrade` + `pocket-agent-service restart` применяет новую версию. Чтобы передать боту дополнительные аргументы (например, `--log=info`), допишите их в файл сервиса (`ExecStart` в юните systemd, `ProgramArguments` в plist launchd) и выполните restart. Для старта при загрузке на Linux один раз включите user-lingering: `sudo loginctl enable-linger $USER`.
 
 **Логирование** включается флагом `--log[=level]` при запуске (по умолчанию выключено; без значения — только ошибки):
 
@@ -201,11 +204,11 @@ pocket-agent --no-proxy --log    # оба переключателя вмест�
 
 При первом входе MTProto-клиент запрашивает код подтверждения (приходит в Telegram) и, если включён, одноразовый пароль 2FA. После этого создаётся `pocket-agent.session` — повторный запуск не спрашивает логин.
 
-## Статус в консоли
+## Логи и вывод в консоль
 
-В интерактивном терминале бот показывает небольшую **rich**-консоль: информация/ошибки прокручиваются сверху, внизу закреплена **строка статуса** (`🟢 Working` / `❌ Error: <text>`). Она активна **с самого запуска**, поэтому медленное/виснущее соединение (детектируется по `CONNECT_TIMEOUT`) показывается, пока бот повторяет попытки. Консоль перераскладывается при изменении размера терминала; она использует альтернативный экран, поэтому история терминала скрыта во время работы бота и восстанавливается при выходе.
+У бота нет терминального интерфейса: каждое сообщение в консоль — обычная одиночная строка в stderr. Под сервисом этот вывод несёт системный журнал (Linux: journald; macOS: файл `~/Library/Logs/pocket-agent.log`) — смотреть его: `pocket-agent-service logs`. В интерактивном терминале те же строки появляются в терминале по мере появления.
 
-Когда stdout — не TTY (конвейер или systemd-сервис), блок статуса вообще не рисуется: перерисовка на месте дала бы шум escape-кодов в логе, а под сервисом журнал (journald) и так несёт строки логов. Сами логи по-прежнему пишутся в stdout/stderr обычными одиночными строками.
+Подробное файловое логирование включается флагом `--log[=level]` (см. выше) и пишется в `~/.pocket-agent/logs/pocket-agent-<date>.log`.
 
 ## Команды
 
