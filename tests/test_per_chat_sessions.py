@@ -174,6 +174,62 @@ class TestChatRunLock(unittest.TestCase):
         self.assertLess(starts[1], order.index("end"))
 
 
+class TestQueueIndicator(unittest.TestCase):
+    def test_busy_chat_shows_queue_indicator(self):
+        # A run queued behind a busy chat must say "in queue", not "working".
+        from pocket_agent import i18n
+
+        st = UserState(user_id=1)
+        lock = asyncio.Lock()
+        lock._locked = True  # a previous run of this chat is still going
+        replies = []
+
+        async def capture_reply(message, text, **kw):
+            replies.append(text)
+            return SM(chat=SM(id=99), id=7)
+
+        async def fake_run(*a, **kw):
+            return AgentResult(text="ok", session_id="s")
+
+        with patch.object(handlers, "_chat_lock", lambda k: lock), \
+             patch.object(handlers, "run_agent", fake_run), \
+             patch.object(handlers, "_reply", capture_reply), \
+             patch.object(handlers, "_send_split", AsyncMock()), \
+             patch.object(handlers, "_send_result_attachments", AsyncMock()), \
+             patch.object(handlers, "store"):
+            async def scenario():
+                task = asyncio.create_task(handlers._run_and_reply(
+                    SM(delete_messages=AsyncMock()), _msg(99), st, "hi", []))
+                await asyncio.sleep(0.05)  # let the task reach lock.acquire()
+                lock.release()
+                await asyncio.wait_for(task, timeout=5)
+            asyncio.run(scenario())
+        self.assertEqual(replies[0], i18n.t("handlers.queued"))
+
+    def test_idle_chat_shows_working_indicator(self):
+        from pocket_agent import i18n
+
+        st = UserState(user_id=1)
+        replies = []
+
+        async def capture_reply(message, text, **kw):
+            replies.append(text)
+            return SM(chat=SM(id=99), id=7)
+
+        async def fake_run(*a, **kw):
+            return AgentResult(text="ok", session_id="s")
+
+        handlers._chat_locks.clear()
+        with patch.object(handlers, "run_agent", fake_run), \
+             patch.object(handlers, "_reply", capture_reply), \
+             patch.object(handlers, "_send_split", AsyncMock()), \
+             patch.object(handlers, "_send_result_attachments", AsyncMock()), \
+             patch.object(handlers, "store"):
+            asyncio.run(handlers._run_and_reply(
+                SM(delete_messages=AsyncMock()), _msg(99), st, "hi", []))
+        self.assertEqual(replies[0], i18n.t("handlers.busy"))
+
+
 class TestAttachmentPromptRule(unittest.TestCase):
     def test_prompt_forbids_remarking_older_files(self):
         from pocket_agent import config

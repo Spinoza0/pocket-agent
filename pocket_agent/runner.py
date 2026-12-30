@@ -29,6 +29,33 @@ from .backends import AgentResult, build_command, handle_clear, parse_output
 logger = logging.getLogger("pocket_agent")
 
 
+class _RunCapExceeded(Exception):
+    """The wall-clock ceiling (AGENT_MAX_RUN_SECONDS) was hit while the run
+    was still actively producing output."""
+
+
+def _pick_wait(now, run_start, last_activity, idle_limit, cap_limit):
+    """How long to wait for the process before the next check, and which
+    limit (if any) has already been reached. Pure — unit-testable without a
+    subprocess.
+
+    Returns (seconds, fired): fired is "idle", "cap" or None. When both
+    limits are reached, "cap" wins — the run gets the wall-clock report.
+    """
+    if cap_limit > 0 and now - run_start >= cap_limit:
+        return (0.0, "cap")
+    if idle_limit > 0 and now - last_activity >= idle_limit:
+        return (0.0, "idle")
+    waits = []
+    if idle_limit > 0:
+        waits.append(idle_limit - (now - last_activity))
+    if cap_limit > 0:
+        waits.append(run_start + cap_limit - now)
+    if not waits:
+        return (0.0, None)
+    return (min(waits), None)
+
+
 async def run_agent(
     prompt: str,
     cwd: Path,
@@ -152,27 +179,49 @@ async def run_agent(
             except Exception:
                 pass
 
+    # Two independent limits on the wait:
+    #   idle — no output for AGENT_TIMEOUT_SECONDS (a truly stalled process);
+    #   cap  — wall-clock ceiling AGENT_MAX_RUN_SECONDS regardless of output
+    #          (a run that keeps writing forever: retry loop, toolchain loop).
+    # 0 disables a limit.
+    idle_limit = config.AGENT_TIMEOUT_SECONDS
+    cap_limit = config.AGENT_MAX_RUN_SECONDS
+    run_start = time.monotonic()
+
     try:
-        if config.AGENT_TIMEOUT_SECONDS > 0:
-            # Idle timeout: abort only when the agent has produced NO output for the
-            # whole window. A long request that is actively working (still writing)
-            # is never cut; only a truly stalled process triggers the timeout.
-            idle_limit = config.AGENT_TIMEOUT_SECONDS
+        if idle_limit > 0 or cap_limit > 0:
             while True:
-                remaining = idle_limit - (time.monotonic() - last_activity)
-                if remaining <= 0:
+                wait_s, fired = _pick_wait(
+                    time.monotonic(), run_start, last_activity, idle_limit, cap_limit)
+                if fired == "idle":
                     raise asyncio.TimeoutError
+                if fired == "cap":
+                    raise _RunCapExceeded()
                 try:
-                    await asyncio.wait_for(proc.wait(), timeout=remaining)
+                    await asyncio.wait_for(proc.wait(), timeout=wait_s)
                     break  # process exited on its own
                 except asyncio.TimeoutError:
-                    # The window elapsed, but if output arrived meanwhile the idle
-                    # clock reset — keep waiting instead of a false positive.
-                    if time.monotonic() - last_activity >= idle_limit:
-                        raise asyncio.TimeoutError
+                    # A window elapsed — but output may have arrived meanwhile
+                    # (the idle clock resets), so re-evaluate instead of
+                    # declaring a false positive.
                     continue
         else:
             await proc.wait()
+    except _RunCapExceeded:
+        _kill_group()
+        await proc.wait()
+        # Drain the streams so the proxy diagnostics end up in stderr
+        await asyncio.gather(*tasks, return_exceptions=True)
+        tail = _tail_stderr(err_lines, proc_pid=proc.pid, limit=8)
+        res = AgentResult()
+        logger.warning("Agent run exceeded the wall-clock cap (%ss) in %s",
+                       cap_limit, run_cwd)
+        res.text = i18n.t("runner.cap_exceeded", minutes=max(1, cap_limit // 60))
+        # Mix in the cause from stderr, if the proxy left diagnostics.
+        if tail:
+            res.text += i18n.t("runner.timeout_diag", tail=tail)
+        res.exit_code = 1
+        return res
     except asyncio.TimeoutError:
         _kill_group()
         await proc.wait()

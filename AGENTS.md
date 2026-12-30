@@ -295,6 +295,15 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   one chat before the first run finishes used to resume-merge into the same
   session — one answer for both questions, the first left unanswered (issue
   seen 2026-12-30). The second run now waits; different chats stay parallel.
+  While queued, its indicator says `handlers.queued` instead of "working".
+- Auto-cut of hung runs (makes `/kill` mostly unnecessary): `runner._pick_wait`
+  waits for the smaller of two windows — `AGENT_TIMEOUT_SECONDS` (idle: no
+  output at all) and `AGENT_MAX_RUN_SECONDS` (wall-clock ceiling, cuts a run
+  that keeps writing forever). Either firing kills the process group and the
+  chat gets `runner.timeout` / `runner.cap_exceeded`. A silent MTProto download
+  hang has no exception, so `retry.download_media_with_retry` cuts each attempt
+  at `DOWNLOAD_TIMEOUT_SECONDS` and lets its retry loop work. `/kill` remains
+  as the manual "don't wait — kill now" escape hatch.
 - opencode specifics: `run --format json --auto` (no terminal — permissions
   must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
   `--file`; no system-prompt flag — the system parts are prepended to the user
