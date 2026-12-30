@@ -4,7 +4,7 @@ The bot writes no log files: every log record — bot events (launch, stop,
 owner identification) and Pyrogram connection errors/retries — goes to stderr,
 which under a service is carried by the system journal (journald on Linux,
 ~/Library/Logs/pocket-agent.log on macOS). `--log[=level]` only changes the
-journal's verbosity (default INFO). `log_line` writes plain one-shot console
+journal's verbosity (default WARNING). `log_line` writes plain one-shot console
 messages the same way.
 """
 
@@ -18,9 +18,10 @@ import sys
 _LEVELS = {"error": logging.ERROR, "warning": logging.WARNING,
            "warn": logging.WARNING, "info": logging.INFO, "debug": logging.DEBUG}
 
-# Default verbosity: all meaningful events without the per-packet noise (that
-# is DEBUG only).
-_DEFAULT_LEVEL = logging.INFO
+# Default verbosity: warnings and errors only — the journal stays quiet.
+# `--log=info` adds the connection lifecycle (connect/disconnect, session init);
+# `--log=debug` adds per-packet noise.
+_DEFAULT_LEVEL = logging.WARNING
 
 
 def log_line(line: str) -> None:

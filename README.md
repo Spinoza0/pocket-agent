@@ -182,7 +182,7 @@ pocket-agent-service uninstall    # stop, remove and unload the service
 
 The service file points at the stable `pocket-agent` launcher, so `brew upgrade` + `pocket-agent-service restart` applies the new version. To pass extra bot arguments (e.g. `--log=info`), edit the service file (`ExecStart` in the systemd unit, `ProgramArguments` in the launchd plist) and restart. On Linux, starting at boot requires user lingering, enabled once: `sudo loginctl enable-linger $USER`.
 
-**Logging** goes to the system journal by default — every log record (the bot's events: launch, stop, commands; the Telegram client's connection errors and retries) is written there. `--log[=level]` only changes the journal's verbosity (default `INFO`; `--log=debug` — maximum detail, `--log=error` — errors only):
+**Logging** goes to the system journal — the journal carries every log record (the Telegram client's connection errors and retries, the bot's own events); there are no log files. The default level is `WARNING` — the journal stays quiet and carries only warnings and errors. `--log[=level]` raises the verbosity when troubleshooting: `--log=info` adds the connection lifecycle, `--log=debug` adds per-packet detail, `--log=error` keeps only errors:
 
 ```bash
 pocket-agent --log=debug    # maximum detail in the journal
@@ -205,7 +205,7 @@ On the first login the MTProto client requests a confirmation code (arrives in T
 
 The bot has no terminal UI: every console message is a plain one-shot line on stderr. Under a service that output is carried by the system journal (Linux: journald; macOS: `~/Library/Logs/pocket-agent.log`) — follow it with `pocket-agent-service logs`. In an interactive terminal the same lines appear on the terminal as they are produced.
 
-The `--log[=level]` flag changes the journal's verbosity (default `INFO`, see above).
+The `--log[=level]` flag changes the journal's verbosity (default `WARNING`, see above).
 
 ## Commands
 
