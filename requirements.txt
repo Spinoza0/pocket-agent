@@ -14,6 +14,3 @@ python-dotenv>=1.0
 
 # Deleting files into the system trash (macOS/Linux, DELETE_MODE=trash)
 send2trash>=1.8
-
-# TUI for the console status region (log + pinned status; handles terminal resize)
-rich>=13.0

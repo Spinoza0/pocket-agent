@@ -113,10 +113,10 @@ not copy the PROXY/secret value into chat, messages, or documentation.
 ## What may be committed
 
 - Source code: the whole `pocket_agent/` package (modules: `config`, `client`,
-  `handlers`, `commands`, `attach`, `sandbox`, `status`, `reply`, `access`,
+  `handlers`, `commands`, `attach`, `sandbox`, `errors`, `reply`, `access`,
   `process`, `retry`, `runner`, `backends`, `sessions`, `setup`, `log`,
   `i18n`, `migrations`, `reply_context`, `version`, `__main__`)
-- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (systemd user service: install/uninstall + start/stop/restart/status/logs delegates) — all use the
+- Scripts: `pocket-agent` (launch), `pocket-agent-setup` (setup), `pocket-agent-service` (system service: systemd user unit on Linux, launchd LaunchAgent on macOS — install/uninstall + start/stop/restart/status/logs delegates) — all use the
   shared bash module `lib/env.sh` (Python choice + venv + dependencies + locale).
 - Launch: `pocket-agent`; setup: `pocket-agent-setup`; service: `pocket-agent-service`
 - Config example: `config.env.example`, `secrets.env.example` (fakes only!)
@@ -169,9 +169,16 @@ bumped `main` does not automatically get a tag/release on every merge.
    `config` and `__init__.__version__` take the value automatically — no need
    to edit them.
 
-2. **Review and refresh the docs**: make sure `README.md` and `AGENTS.md` match
-   the current code behavior (new commands, settings, answer format, attachment
-   handling). Don't leave stale descriptions.
+2. **Review and refresh the docs — every release, in every language**: go over
+   `README.md`, `README.ru.md` and `AGENTS.md` (and any other docs that exist)
+   and update them for:
+   - **accuracy** — they match the current code behavior (new commands,
+     settings, answer format, attachment handling, service model); no stale
+     descriptions of removed or changed behavior;
+   - **completeness** — every new feature/setting is documented in ALL language
+     versions (a change in one README must be mirrored in the other);
+   - **conciseness** — no duplicated, redundant or obsolete sections left over
+     from refactors; trim what the code no longer does.
 
 3. **Run unit tests**: use the interpreter from `.venv` (it has
    `pyrogram`/`kurigram`). The system `python3` lacks the dependencies — the
@@ -457,8 +464,8 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - `ATTACH_MAX_AGE_HOURS` (config, default `24`, in HOURS; `0`/empty = disabled) —
   the age threshold. `ATTACH_CLEANUP_MODE` (config, default `trash`, INDEPENDENT of
   `DELETE_MODE`) — where the sweep deletes: `trash` or `permanent`.
-- `client._attach_sweep_loop` (a background task, same pattern as `_status_loop`,
-  created in `main()` after the bot is up, cancelled in the `finally`) runs the sweep
+- `client._attach_sweep_loop` (a background task created in `main()` after the
+  bot is up, cancelled in the `finally`) runs the sweep
   at startup and then every `ATTACH_MAX_AGE_HOURS/2` hours. The file I/O runs in a
   thread (`asyncio.to_thread`) so the event loop is never blocked. Silent except for
   the service log (journald). Disabled when `ATTACH_MAX_AGE_HOURS <= 0`.
@@ -503,23 +510,30 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   (e.g. secret disclosure) need to tell the owner apart from other allowed
   users. A `get_me()` failure is non-fatal: prompts go out unmarked.
 
-### Service model — systemd user unit
+### Service model — systemd (Linux) / launchd (macOS)
 
-- `pocket-agent-service` generates `~/.config/systemd/user/pocket-agent.service`
-  at install time (stable launcher path resolved via `command -v`, explicit PATH
-  including the launcher's bin dir so the agent command resolves — systemd user
-  services see a minimal PATH, `LANG` baked from the install shell). The unit is
-  generated, nothing unit-related is committed.
-- Logs go to journald (`journalctl --user -u pocket-agent`). There is NO
-  `bot.log`/pid file anymore — the nohup+pidfile machinery is gone; `logs` is a
-  journalctl delegate. `ExecStart` points at the stable bin symlink, so
-  `brew upgrade` + `pocket-agent-service restart` applies the new version.
-- Under a service stdout is a pipe, not a TTY: `_draw_status` skips the status
-  block entirely (the in-place redraw would be escape-code noise in the
-  journal) and the `client.stop_hint` line is gated on `stderr.isatty()` —
-  "Ctrl+C in this window" is meaningless there.
-- Extra bot arguments are NOT passed through anymore — edit `ExecStart` in the
-  unit file and restart.
+- `pocket-agent-service` detects the OS with `uname -s` and generates the
+  service file at install time (stable launcher path resolved via `command -v`,
+  explicit PATH including the launcher's bin dir so the agent command resolves —
+  both systemd user services and launchd agents see a minimal PATH, `LANG`
+  baked from the install shell). The service file is generated, nothing
+  unit/plist-related is committed.
+  - Linux: `~/.config/systemd/user/pocket-agent.service` (systemctl --user).
+  - macOS: `~/Library/LaunchAgents/com.pocket-agent.plist` (launchctl,
+    `gui/$UID` domain): `RunAtLoad` + `KeepAlive.SuccessfulExit=false` — the
+    launchd analogue of `Restart=on-failure` + boot start.
+- Logs: Linux — journald (`journalctl --user -u pocket-agent`); macOS —
+  `~/Library/Logs/pocket-agent.log` (`StandardOutPath`/`StandardErrorPath`).
+  There is NO `bot.log`/pid file — the nohup+pidfile machinery is gone;
+  `logs` delegates to journalctl/tail. The service file points at the stable
+  bin symlink, so `brew upgrade` + `pocket-agent-service restart` applies the
+  new version.
+- No terminal UI: every console message is a plain one-shot stderr line
+  (`log.log_line`); under a service the journal carries them. The
+  `client.stop_hint` line ("Ctrl+C in this window") is gated on
+  `stderr.isatty()` — meaningless under a service.
+- Extra bot arguments are NOT passed through anymore — edit the service file
+  (`ExecStart` / `ProgramArguments`) and restart.
 
 ## Language of user-facing strings (bilingual)
 

@@ -113,10 +113,23 @@ if { [ "$KEEP_AWAKE" = "true" ] || [ "$KEEP_AWAKE" = "1" ] || [ "$KEEP_AWAKE" = 
     echo "$(lib_msg run.sh.keep_awake_empty)" 1>&2
     exit 1
 fi
-# A previous bot whose curses/rich process was killed can leave the terminal in
-# raw mode, which makes the prompt look shifted and input echo "^M". Reset the
-# terminal before showing anything.
+# A previous bot killed in raw mode can leave the terminal in a state where
+# the prompt looks shifted and input echoes "^M". Reset the terminal before
+# showing anything.
 stty sane 2>/dev/null || true
+# Tip: the bot is meant to run as a service (auto-start, restart on crash,
+# logs in the journal). Only on an interactive terminal, and only when the
+# service is not installed yet.
+if [ -t 1 ]; then
+    if [ "$(uname -s)" = "Darwin" ]; then
+        _svc_file="$HOME/Library/LaunchAgents/com.pocket-agent.plist"
+    else
+        _svc_file="$HOME/.config/systemd/user/pocket-agent.service"
+    fi
+    if [ ! -f "$_svc_file" ]; then
+        echo "$(lib_msg run.sh.service_hint)"
+    fi
+fi
 BOT_VERSION="$("$VENV/bin/python" -c 'import pocket_agent; print(pocket_agent.__version__)' 2>/dev/null || true)"
 echo "$(lib_msg run.sh.launching)" | sed "s|{ver}|$BOT_VERSION|"
 # "$@" below — pass through the call arguments (e.g. --log=info) into python -m.

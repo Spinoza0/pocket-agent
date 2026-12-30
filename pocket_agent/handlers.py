@@ -33,7 +33,7 @@ from .attach import (
 from .reply import _reply, _send_attachment, _send_split, _send_with_retry, is_bot_message, mark_seen, set_active_cwd
 from .runner import extract_file_markers
 from .sandbox import _is_forward, _is_sandbox_message, _strip_sandbox_prefix
-from .status import _is_model_unavailable, _is_run_error, _report_run_error
+from .errors import _is_model_unavailable, _is_run_error
 from .reply_context import collect_reply_context
 
 # One lock per chat key: two messages in the same chat run the agent
@@ -433,11 +433,12 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # otherwise it reads as a single failure of the base set.
             if was_on_alt and switch_notified and _is_model_unavailable(result):
                 await _send_with_retry(message, i18n.t("handlers.alt_fail"))
-            # A model/wrapper error (went down, returned is_error) — show ❌ in the
-            # console status, not just "Working". The text goes to Telegram as-is
-            # so the user sees the reason.
+            # A model/wrapper error (went down, returned is_error) — the text
+            # goes to Telegram as-is so the user sees the reason, and the event
+            # lands in the service journal for diagnostics.
             if _is_run_error(result):
-                _report_run_error(result.text or i18n.t("handlers.run_error", code=result.exit_code))
+                logger.error("Agent run error (exit=%s): %s",
+                             result.exit_code, (result.text or "").strip()[:1000])
             # Pull out the attachment markers ("[FILE: path]") the agent prints for
             # files to send back. Those are resolved against the working dir and
             # sent as attachments after the text; the marker lines are hidden.
