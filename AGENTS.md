@@ -275,9 +275,12 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 
 - `AGENT_BACKEND` (`claude` | `opencode`, default `claude`) selects the agent.
   All per-agent logic lives in `backends.py` (argv building, output parsing,
-  session lookup, `/clear`); `runner.py` owns only the subprocess lifecycle.
-  A new agent = a new pair of build/parse functions + a dispatch branch, no
-  changes in handlers/commands.
+  session lookup, `/clear`, `/clear all`); `runner.py` owns only the subprocess
+  lifecycle. A new agent = a new pair of build/parse functions + a dispatch
+  branch in `build_command`/`parse_output`/`handle_clear`/
+  `clear_project_sessions` (a backend that can't reset sessions per-project is
+  a deliberate no-op there, like `handle_clear` returning `None`), no changes
+  in handlers/commands.
 - Session continuation is per-chat: each Telegram chat continues the session
   stored in `state.json` (`UserState.chat_sessions`, chat_id → session id); a
   chat without a stored session starts a new one, and `/clear`, `/switch`,
@@ -297,6 +300,25 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   thread. (The old claude directory-scan helpers — `find_latest_session`,
   `claude_has_session`, `claude_project_dir` — were removed as dead code: with
   per-chat sessions nothing scans the project directory anymore.)
+- `/clear all` (bot command, `commands._clear_all`) resets EVERY project under
+  the current root: attachments (via `_delete_all_attachments`, shared with
+  `/clearattach all`) + the bot's OWN agent sessions. Session scope: only the
+  ids stored in `chat_sessions` across ALL users (`SessionStore.
+  all_chat_session_ids`); TUI/foreign sessions stay untouched. claude branch:
+  delete `~/.claude/projects/<cwd with "/" → "-">/<sid>.jsonl` per stored id —
+  NO CLI call (`claude purge` wipes the whole project incl. TUI sessions,
+  `claude rm` keeps the transcript; the file check is the only TUI-safe way).
+  Encoding verified against claude 2.1.358 (2026-12-30); if claude ever
+  changes it, the check simply misses — a stale session, not data loss.
+  opencode branch: `session list --format json -n 1000` (the CLI default
+  `-n 100` can miss old sessions) + `session delete <sid>` per matching id.
+  Per-project calls run in parallel (`asyncio.to_thread` + `gather`).
+  Routing: first word `/clear` + second word `all` → `on_command` (BOTH
+  `on_all_message` and `on_sandbox`); a plain `/clear` stays an agent prompt.
+  `RESERVED_COMMANDS` includes `clear`; a plain `/clear` that DOES reach
+  `on_command` (caption route) gets the `cmd.clear_hint` hint, not a drop.
+  Deleted ids are pruned from `chat_sessions` (`prune_chat_sessions`);
+  entries pointing at sessions outside this root are kept.
 
 ### Library — Kurigram, NOT the official Pyrogram
 

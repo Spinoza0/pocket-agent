@@ -141,6 +141,26 @@ class SessionStore:
             if p.is_dir() and is_safe_project_name(p.name)
         )
 
+    def all_chat_session_ids(self) -> set[str]:
+        """Every session id stored across ALL users' chats — the bot's own
+        sessions (the ids it resumes via --resume/--session). Used by
+        /clear all to know which sessions are the bot's (vs TUI/foreign)."""
+        return {sid for st in self._users.values()
+                for sid in st.chat_sessions.values()}
+
+    def prune_chat_sessions(self, deleted_sids: set[str]) -> int:
+        """Drop chat_sessions entries whose session was deleted elsewhere
+        (/clear all). Returns how many entries were removed; saves once."""
+        removed = 0
+        for st in self._users.values():
+            for chat_id in list(st.chat_sessions):
+                if st.chat_sessions[chat_id] in deleted_sids:
+                    del st.chat_sessions[chat_id]
+                    removed += 1
+        if removed:
+            self._save()
+        return removed
+
 
 # Single shared state store instance (common to all handlers).
 store = SessionStore()

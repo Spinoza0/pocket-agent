@@ -1,11 +1,13 @@
 """Agent backends — how each supported agent CLI is launched, parsed and resumed.
 
 One backend per installation, chosen by config.AGENT_BACKEND ("claude" or
-"opencode"). A backend provides three things:
+"opencode"). A backend provides four things:
 
-  build_command       — argv for ONE agent call (prompt, resume id, files);
-  parse_output        — the CLI's stdout events -> text + session id;
-  handle_clear        — /clear handling (None = the CLI resets the context itself).
+  build_command          — argv for ONE agent call (prompt, resume id, files);
+  parse_output            — the CLI's stdout events -> text + session id;
+  handle_clear            — /clear handling (None = the CLI resets the context itself);
+  clear_project_sessions  — /clear all: delete the bot's sessions of ONE project
+                           (TUI/foreign sessions untouched); unknown backends no-op.
 
 Session continuation is per chat: each chat continues the session id the bot
 stores in its own state (UserState.chat_sessions). Sessions started by the bot
@@ -24,6 +26,7 @@ from pathlib import Path
 from typing import Iterable, Optional
 
 from . import config, i18n
+from .attach import _delete_path
 
 
 @dataclass
@@ -166,32 +169,40 @@ def _claude_parse(lines: Iterable[str]) -> AgentResult:
 # opencode backend
 # ---------------------------------------------------------------------------
 
-def _opencode_latest_session(cwd: Path) -> Optional[str]:
-    """The newest opencode session id of the project directory, or None.
+def _opencode_list_sessions(cwd: Path, max_count: int = 1000) -> list[str]:
+    """The project's top-level session ids, newest first ([] on any failure).
 
     `opencode session list` prints the project's top-level sessions, newest
     first. All opencode clients (TUI, `run`, `serve`) share ONE background
     service and its database (~/.local/share/opencode/opencode.db), so a
     session started in the terminal appears here and `run -s <id>` continues
-    it — and vice versa.
+    it — and vice versa. The default cap is high on purpose: /clear all must
+    see old sessions too, and the CLI's own default (-n 100) may miss them.
     """
-    cmd = [config.AGENT_COMMAND, "session", "list", "--format", "json", "-n", "1"]
+    cmd = [config.AGENT_COMMAND, "session", "list", "--format", "json",
+           "-n", str(max_count)]
     try:
         proc = subprocess.run(
             cmd, cwd=str(cwd), capture_output=True, text=True, timeout=15,
         )
     except (OSError, subprocess.SubprocessError):
-        return None
+        return []
     if proc.returncode != 0:
-        return None
+        return []
     try:
         sessions = json.loads(proc.stdout)
     except json.JSONDecodeError:
-        return None
-    if isinstance(sessions, list) and sessions:
-        sid = sessions[0].get("id")
-        return str(sid) if sid else None
-    return None
+        return []
+    if isinstance(sessions, list):
+        return [str(s["id"]) for s in sessions
+                if isinstance(s, dict) and s.get("id")]
+    return []
+
+
+def _opencode_latest_session(cwd: Path) -> Optional[str]:
+    """The newest opencode session id of the project directory, or None."""
+    sids = _opencode_list_sessions(cwd, max_count=1)
+    return sids[0] if sids else None
 
 
 def _opencode_build_command(
@@ -283,6 +294,81 @@ def _opencode_clear(cwd: Path, sid: Optional[str] = None) -> AgentResult:
         except (OSError, subprocess.SubprocessError):
             pass
     return AgentResult()
+
+
+# ---------------------------------------------------------------------------
+# /clear all — reset a root's projects (bot's sessions only, no agent call)
+# ---------------------------------------------------------------------------
+
+def _claude_session_file(cwd: Path, sid: str) -> Path:
+    """The claude transcript file of one session: ~/.claude/projects/<slug>/<sid>.jsonl.
+
+    The slug is the cwd with "/" replaced by "-" — verified against
+    claude 2.1.358 (2026-12-30): /home/user/proj -> -home-user-proj, and the
+    file name is exactly the session_id the CLI reports in its JSON output.
+    If claude ever changes the encoding, the check simply misses and nothing
+    is deleted — a stale session, not data loss.
+    """
+    return (Path.home() / ".claude" / "projects"
+            / str(cwd).replace("/", "-") / f"{sid}.jsonl")
+
+
+def _claude_clear_all(cwd: Path, bot_sids: set[str]) -> tuple[set[str], list[str]]:
+    """/clear all for claude: delete the transcript files whose ids the bot
+    stores (chat_sessions); TUI sessions (other .jsonl files) stay untouched.
+    The claude CLI has no per-session transcript delete (`claude rm` keeps the
+    conversation, `claude purge` wipes the whole project incl. TUI sessions),
+    so the file check is the only way to keep the TUI untouched."""
+    deleted: set[str] = set()
+    errors: list[str] = []
+    for sid in bot_sids:
+        f = _claude_session_file(cwd, sid)
+        if not f.is_file():
+            continue
+        try:
+            _delete_path(f)
+            deleted.add(sid)
+        except Exception as e:
+            errors.append(f"{sid}: {e}")
+    return deleted, errors
+
+
+def _opencode_clear_all(cwd: Path, bot_sids: set[str]) -> tuple[set[str], list[str]]:
+    """/clear all for opencode: list the project's sessions and delete ONLY
+    the ones whose ids the bot stores (chat_sessions) — TUI/foreign sessions
+    stay untouched. `session delete` also removes the session's children."""
+    if not bot_sids:
+        return set(), []
+    deleted: set[str] = set()
+    errors: list[str] = []
+    for sid in _opencode_list_sessions(cwd):
+        if sid not in bot_sids:
+            continue
+        try:
+            proc = subprocess.run(
+                [config.AGENT_COMMAND, "session", "delete", sid],
+                cwd=str(cwd), capture_output=True, timeout=15,
+            )
+            if proc.returncode != 0:
+                errors.append(f"{sid}: rc={proc.returncode}")
+            else:
+                deleted.add(sid)
+        except (OSError, subprocess.SubprocessError) as e:
+            errors.append(f"{sid}: {e}")
+    return deleted, errors
+
+
+def clear_project_sessions(cwd: Path, bot_sids: set[str]) -> tuple[set[str], list[str]]:
+    """/clear all interception for ONE project directory (called per project
+    under the root, in a thread). Deletes the bot's own sessions (ids from
+    chat_sessions) and returns (deleted_ids, errors). Unknown backends: a
+    deliberate no-op — the contract like handle_clear: a new backend either
+    implements the reset or documents why it does nothing."""
+    if config.AGENT_BACKEND == "opencode":
+        return _opencode_clear_all(cwd, bot_sids)
+    if config.AGENT_BACKEND == "claude":
+        return _claude_clear_all(cwd, bot_sids)
+    return set(), []
 
 
 # ---------------------------------------------------------------------------
