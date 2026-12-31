@@ -39,6 +39,25 @@ RESERVED_COMMANDS = {
 }
 
 
+def _stop_button_markup(chat_key: str) -> InlineKeyboardMarkup:
+    """The inline keyboard of the chat's working indicator: one button that
+    runs the same stop flow as the /stop command (ask on a non-empty queue)."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(i18n.t("cmd.stop_button"),
+                              callback_data=f"stopask:{chat_key}")],
+    ])
+
+
+def _stop_question_markup(chat_key: str) -> InlineKeyboardMarkup:
+    """The two-button question of WHAT to stop when a queue is present."""
+    return InlineKeyboardMarkup([
+        [InlineKeyboardButton(i18n.t("cmd.stop_btn_current"),
+                              callback_data=f"stopcur:{chat_key}")],
+        [InlineKeyboardButton(i18n.t("cmd.stop_btn_all"),
+                              callback_data=f"stopall:{chat_key}")],
+    ])
+
+
 async def on_command(client, message: Message, text: str, sandbox: bool = False):
     """Command handling: /start /list /switch /new /status /clean /help.
 
@@ -213,13 +232,8 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
             return
         queued = len(_chat_run_tasks.get(chat_key, [])) - 1
         if queued > 0:
-            kb = InlineKeyboardMarkup([
-                [InlineKeyboardButton(i18n.t("cmd.stop_btn_current"),
-                                       callback_data=f"stopcur:{chat_key}")],
-                [InlineKeyboardButton(i18n.t("cmd.stop_btn_all"),
-                                       callback_data=f"stopall:{chat_key}")],
-            ])
-            await _reply(message, i18n.t("cmd.stop_ask"), reply_markup=kb)
+            await _reply(message, i18n.t("cmd.stop_ask"),
+                         reply_markup=_stop_question_markup(chat_key))
             return
         await _reply(message, i18n.t("cmd.stop_confirm"))
         _start_bg(_stop_and_report(chat_key, "current", message))
@@ -350,6 +364,26 @@ async def on_callback_query(client, cq):
     if not _is_allowed_user(user_id):
         return
     data = cq.data or ""
+    if data.startswith("stopask:"):
+        # The stop button on the working indicator: the same flow as /stop —
+        # with a non-empty queue ask WHAT to stop (right on this message),
+        # otherwise stop the current run right away.
+        chat_key = data.split(":", 1)[1]
+        if get_run(chat_key) is None:
+            await _safe_answer(cq, i18n.t("cmd.stop_stale"), alert=True)
+            await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_stale"))
+            return
+        queued = len(_chat_run_tasks.get(chat_key, [])) - 1
+        if queued > 0:
+            await _safe_answer(cq)
+            await _safe_edit(getattr(cq, "message", None),
+                              i18n.t("cmd.stop_ask"),
+                              markup=_stop_question_markup(chat_key))
+            return
+        await _safe_answer(cq)
+        await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_confirm"))
+        _start_bg(_stop_and_report(chat_key, "current", None))
+        return
     if not (data.startswith("stopcur:") or data.startswith("stopall:")):
         await _safe_answer(cq)
         return
@@ -371,13 +405,15 @@ async def _safe_answer(cq, text: str = "", alert: bool = False):
         pass
 
 
-async def _safe_edit(msg, text: str):
-    """Replace the question message with a plain confirmation (buttons removed)."""
+async def _safe_edit(msg, text: str, markup=None):
+    """Replace the question message with a plain confirmation (buttons removed),
+    or with a question keyboard when markup is given."""
     if msg is None:
         return
     try:
         await msg.edit_text(f"{_BOT_EMOJI} {text}",
-                             reply_markup=InlineKeyboardMarkup([]))
+                            reply_markup=markup if markup is not None
+                            else InlineKeyboardMarkup([]))
     except Exception:
         pass
 

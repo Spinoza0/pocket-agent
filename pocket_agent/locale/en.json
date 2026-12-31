@@ -185,6 +185,7 @@
   "attach.type_paid": "paid media",
   "attach.type_unknown": "unknown attachment",
   "cmd.stop_idle": "Nothing is running right now.",
+  "cmd.stop_button": "⏹ Stop",
   "cmd.stop_confirm": "⏹ Stopping the run…",
   "cmd.stop_done": "Stopped after {secs}.",
   "cmd.stop_stale": "The run has already finished.",

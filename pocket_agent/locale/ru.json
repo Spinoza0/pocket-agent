@@ -185,6 +185,7 @@
   "attach.type_paid": "платный медиафайл",
   "attach.type_unknown": "неизвестное вложение",
   "cmd.stop_idle": "Сейчас ничего не выполняется.",
+  "cmd.stop_button": "⏹ Остановить",
   "cmd.stop_confirm": "⏹ Останавливаю прогон…",
   "cmd.stop_done": "Остановлено за {secs}.",
   "cmd.stop_stale": "Прогон уже завершился.",

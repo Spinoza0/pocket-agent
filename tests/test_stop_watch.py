@@ -130,6 +130,11 @@ class _CmdBase(unittest.TestCase):
         st.chat_sessions = {}
         return st
 
+    def _cq(self, data, user_id=777):
+        msg = _FakeMsg()
+        return SM(data=data, from_user=SM(id=user_id), message=msg,
+                   answer=AsyncMock())
+
     def _run_command(self, text, sandbox=False):
         st = self._st()
         self.store.get_or_init.return_value = st
@@ -209,11 +214,6 @@ class TestWatchCommand(_CmdBase):
 
 
 class TestCallbackQuery(_CmdBase):
-    def _cq(self, data, user_id=777):
-        msg = _FakeMsg()
-        return SM(data=data, from_user=SM(id=user_id), message=msg,
-                   answer=AsyncMock())
-
     def test_stale_run_reported(self):
         cq = self._cq("stopcur:1")
         with patch.object(commands, "get_run", return_value=None):
@@ -621,6 +621,85 @@ class TestResultPathAfterStop(unittest.TestCase):
         self.assertEqual(n["calls"], 1)
         prefix = i18n.t("cmd.stop_done").split("{secs}")[0]
         self.assertTrue(calls["report"][0].startswith(prefix))
+
+
+class TestStopAskCallback(_CmdBase):
+    """The stop button on the working indicator (`stopask:<chat_key>`):
+    same flow as /stop — stop now, or ask on a non-empty queue."""
+
+    def test_stopask_empty_queue_stops_now(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        cq = self._cq("stopask:1")
+        with patch.object(commands, "get_run", return_value=run):
+            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
+        cq.answer.assert_awaited_once()
+        self.assertFalse(cq.answer.call_args.kwargs.get("show_alert", False))
+        self.bg.assert_called_once()
+        self.bg.call_args.args[0].close()
+        # The indicator message is edited into the confirmation.
+        self.assertEqual(cq.message.edit_text.await_count, 1)
+        self.assertIn(i18n.t("cmd.stop_confirm"),
+                      cq.message.edit_text.call_args.args[0])
+
+    def test_stopask_queue_present_asks_on_the_spot(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        process._chat_run_tasks["1"] = [run.task, MagicMock()]  # one queued
+        cq = self._cq("stopask:1")
+        with patch.object(commands, "get_run", return_value=run):
+            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
+        cq.answer.assert_awaited_once()
+        self.bg.assert_not_called()
+        self.assertIn(i18n.t("cmd.stop_ask"),
+                      cq.message.edit_text.call_args.args[0])
+        kb = cq.message.edit_text.call_args.kwargs.get("reply_markup")
+        self.assertIsNotNone(kb)
+        data = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertEqual(data, ["stopcur:1", "stopall:1"])
+
+    def test_stopask_stale_run_reported(self):
+        cq = self._cq("stopask:1")
+        with patch.object(commands, "get_run", return_value=None):
+            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
+        self.assertTrue(cq.answer.call_args.kwargs.get("show_alert"))
+        self.assertEqual(cq.message.edit_text.await_count, 1)
+        self.bg.assert_not_called()
+
+
+class TestIndicatorStopButton(unittest.TestCase):
+    """The working indicator message carries the stop button."""
+
+    def setUp(self):
+        _clear_registries()
+        self.addCleanup(_clear_registries)
+
+    def test_working_indicator_carries_the_stop_button(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        reply_mock = AsyncMock(return_value=SM(chat=SM(id=99), id=7))
+
+        async def fake_agent(*a, **k):
+            return AgentResult(text="ok", session_id="s1")
+
+        msg = SM(chat=SM(id=99), from_user=SM(id=1),
+                  reply_to_message=None, text="hi", caption=None)
+        st = UserState(user_id=1)
+        with patch.object(handlers, "register_run", return_value=run), \
+             patch.object(handlers, "run_agent", fake_agent), \
+             patch.object(handlers, "_reply", reply_mock), \
+             patch.object(handlers, "_send_split", AsyncMock()), \
+             patch.object(handlers, "_send_with_retry", AsyncMock()), \
+             patch.object(handlers, "_send_result_attachments", AsyncMock()), \
+             patch.object(handlers, "store"):
+            asyncio.run(handlers._run_and_reply(
+                SM(delete_messages=AsyncMock()), msg, st, "hi", [],
+                cwd="/tmp", sandbox=False))
+        kb = None
+        for c in reply_mock.call_args_list:
+            if c.kwargs.get("reply_markup") is not None:
+                kb = c.kwargs["reply_markup"]
+        self.assertIsNotNone(kb)
+        self.assertEqual(kb.inline_keyboard[0][0].text, i18n.t("cmd.stop_button"))
+        data = [b.callback_data for row in kb.inline_keyboard for b in row]
+        self.assertEqual(data, ["stopask:99"])
 
 
 class TestClearAllBumpOrder(unittest.TestCase):
