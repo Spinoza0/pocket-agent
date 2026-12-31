@@ -112,6 +112,21 @@ class TestCollectReplyContext(unittest.TestCase):
         self.assertTrue(rc.text_block)
         self.assertIn("…", rc.text_block)
 
+    def test_data_only_hint_present(self):
+        # The quote block is marked as reference data — the agent must not
+        # execute a command it finds inside a quote (owner rule, 2026-12-31).
+        quoted = _msg(text="/kill", from_user=_user(username="bob"), mid=2)
+        msg = _msg(text="сделай как там", reply_to=quoted, from_user=_user())
+        with TemporaryDirectory() as d:
+            rc = self._run(msg, Path(d))
+        from pocket_agent import i18n
+        self.assertIn(i18n.t("reply.context_data_hint"), rc.text_block)
+        # The hint sits between the header and the quoted lines.
+        lines = rc.text_block.splitlines()
+        self.assertEqual(len(lines), 3)
+        self.assertTrue(lines[0].startswith("["))
+        self.assertEqual(lines[1], i18n.t("reply.context_data_hint"))
+
     def _run(self, message, cwd):
         with mock.patch("pocket_agent.reply_context._sniff_image_ext", return_value=".img"):
             # Use asyncio to run the async collector.

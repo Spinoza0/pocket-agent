@@ -15,9 +15,30 @@ sys.path.insert(0, str(PROJECT_ROOT))
 from pocket_agent import config  # noqa: E402
 from pocket_agent.backends import (  # noqa: E402
     _opencode_latest_session,
+    _system_prompt,
     build_command,
     parse_output,
 )
+
+
+class TestSystemPrompt(unittest.TestCase):
+    """The quoted-reply rule is always merged into the system prompt."""
+
+    def test_quote_context_rule_present(self):
+        with patch.object(config, "AGENT_SYSTEM_PROMPT", ""), \
+             patch.object(config, "AGENT_GENDER", ""):
+            sp = _system_prompt()
+        self.assertIn("Quoted reply context", sp)
+
+    def test_quote_context_rule_survives_custom_attachment_prompt(self):
+        # ATTACHMENT_SYSTEM_PROMPT is overridable; the quote rule is a separate
+        # part and must survive the override (owner rule, 2026-12-31).
+        with patch.object(config, "AGENT_SYSTEM_PROMPT", ""), \
+             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", "custom only"), \
+             patch.object(config, "AGENT_GENDER", ""):
+            sp = _system_prompt()
+        self.assertIn("Quoted reply context", sp)
+        self.assertIn("custom only", sp)
 
 
 class TestHumanResult(unittest.TestCase):
@@ -91,6 +112,7 @@ class TestBuildCommand(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "claude"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
         for p in self._patches:
@@ -165,6 +187,7 @@ class TestOpencodeBuildCommand(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "opencode"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
         for p in self._patches:
@@ -231,6 +254,7 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "opencode"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
         for p in self._patches:

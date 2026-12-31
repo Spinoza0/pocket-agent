@@ -60,5 +60,41 @@ class TestAuthor(unittest.TestCase):
         self.assertEqual(access._author(_msg(from_user=None, chat_id=99)), 99)
 
 
+class TestForwardAuthorAllowed(unittest.TestCase):
+    """A forwarded command runs only when its ORIGINAL author is allowed."""
+
+    def _fwd(self, origin):
+        m = _msg()
+        m.forward_origin = origin
+        return m
+
+    def test_no_forward_not_allowed(self):
+        with mock.patch.object(access.config, "ALLOWED_USERS", {100}):
+            self.assertFalse(access._forward_author_allowed(_msg()))
+
+    def test_visible_allowed_author(self):
+        m = self._fwd(SimpleNamespace(sender_user=SimpleNamespace(id=100)))
+        with mock.patch.object(access.config, "ALLOWED_USERS", {100}):
+            self.assertTrue(access._forward_author_allowed(m))
+
+    def test_visible_stranger_author(self):
+        m = self._fwd(SimpleNamespace(sender_user=SimpleNamespace(id=300)))
+        with mock.patch.object(access.config, "ALLOWED_USERS", {100}):
+            self.assertFalse(access._forward_author_allowed(m))
+
+    def test_hidden_name_author_not_verifiable(self):
+        # A hidden-name forward carries no sender_user — it cannot be checked
+        # against ALLOWED_USERS, so its commands stay unexecuted.
+        m = self._fwd(SimpleNamespace(sender_name="Bob"))
+        with mock.patch.object(access.config, "ALLOWED_USERS", {100}):
+            self.assertFalse(access._forward_author_allowed(m))
+
+    def test_channel_origin_not_verifiable(self):
+        # A channel post has no sender_user either — same treatment.
+        m = self._fwd(SimpleNamespace(chat=SimpleNamespace(id=-100500)))
+        with mock.patch.object(access.config, "ALLOWED_USERS", {100}):
+            self.assertFalse(access._forward_author_allowed(m))
+
+
 if __name__ == "__main__":
     unittest.main()
