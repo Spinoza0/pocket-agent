@@ -23,6 +23,7 @@ from .process import (
     kill_bot_procs,
     _start_bg,
     get_run,
+    proc_alive,
     stop_run_process,
     fmt_dur,
     bump_run_gen,
@@ -199,7 +200,16 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         chat_key = session_key(message.chat.id, sandbox)
         run = get_run(chat_key)
         if run is None:
-            await _reply(message, i18n.t("cmd.stop_idle"))
+            # Race: a task may already be starting (indicator phase, before
+            # the run is registered). Cancel it instead of claiming "idle".
+            pending = [t for t in _chat_run_tasks.get(chat_key, [])
+                       if not t.done()]
+            if pending:
+                for t in pending:
+                    t.cancel()
+                await _reply(message, i18n.t("cmd.stop_done", secs="0:00"))
+            else:
+                await _reply(message, i18n.t("cmd.stop_idle"))
             return
         queued = len(_chat_run_tasks.get(chat_key, [])) - 1
         if queued > 0:
@@ -287,8 +297,10 @@ async def _stop_and_report(chat_key: str, scope: str, origin_msg=None):
     scope "current" — stop only the running call; "all" — the running call plus
     every queued message of the chat. A run with a live process is stopped
     softly (SIGINT -> STOP_GRACE_SECONDS -> SIGKILL); _run_and_reply then sends
-    the stop report itself. A run without a process yet is cancelled directly,
-    and the report is sent to origin_msg from here.
+    the stop report itself. A run whose process already exited right before
+    /stop landed is left unmarked — its clean answer is delivered normally. A
+    run without a process yet is cancelled directly, and the report is sent to
+    origin_msg from here.
     """
     run = get_run(chat_key)
     if run is None:
@@ -297,16 +309,23 @@ async def _stop_and_report(chat_key: str, scope: str, origin_msg=None):
         return
     t0 = time.monotonic()
     tasks = list(_chat_run_tasks.get(chat_key, []))
-    run.stopped = True
+    run.stop_requested = True
     if run.pid is not None:
-        await stop_run_process(run.pid, config.STOP_GRACE_SECONDS)
+        if proc_alive(run.pid):
+            # The process is still running — soft-stop it and mark the run so
+            # the result path reports the stop instead of the agent's noise.
+            run.stopped = True
+            await stop_run_process(run.pid, config.STOP_GRACE_SECONDS)
+        # else: the process exited right before /stop landed — leave the run
+        # unmarked so its clean answer reaches the user normally.
         if scope == "all":
             for t in tasks:
                 if t is not run.task and not t.done():
                     t.cancel()
-        # _run_and_reply reaches its result path and sends the stop report.
+        # _run_and_reply reaches its result path and reports (answer or stop).
         return
     # No process yet — cancel the task(s); their CancelledError path cleans up.
+    run.stopped = True
     for t in tasks:
         if scope == "all" or t is run.task:
             if not t.done():
@@ -604,13 +623,14 @@ async def _clear_all(message, root: Path, user_id: int):
         sids, errs = res
         deleted |= sids
         errors += [f"{p.name}: {e}" for e in errs]
-    if deleted:
-        store.prune_chat_sessions(deleted)
-    # Revival guard: bump every chat's generation so a run in flight skips
-    # writing its (now deleted) session back when it finishes.
+    # Revival guard FIRST: bump every chat's generation before the prune, so
+    # chats whose session was just deleted from state are guarded too — a run
+    # in flight must not write any of the deleted sessions back.
     for k in store.all_chat_session_keys():
         bump_run_gen(k)
     bump_run_gen(session_key(message.chat.id, sandbox))
+    if deleted:
+        store.prune_chat_sessions(deleted)
     dirs, count, size, names, att_errs = _delete_all_attachments(root, user_id)
     errors += att_errs
     if not deleted and not dirs:

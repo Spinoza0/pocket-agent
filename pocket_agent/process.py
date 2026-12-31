@@ -186,7 +186,8 @@ class ChatRun:
     pid: Optional[int] = None           # agent process pid (set via run_agent's on_spawn)
     last_event: str = ""                # last tool/event description from the stream
     session_id: str = ""                # session id seen in the stream (init event)
-    stopped: bool = False               # /stop was requested for this run
+    stopped: bool = False               # /stop had to interrupt the process
+    stop_requested: bool = False        # /stop was pressed for this run (any case)
     watching: bool = False              # /watch heartbeat is on for this run
     watch_msg: object = None            # the chat message the heartbeat edits
     watch_task: Optional["asyncio.Task"] = None
@@ -230,6 +231,17 @@ def fmt_dur(secs: float) -> str:
     """Human-readable duration as "m:ss"."""
     s = max(0, int(secs))
     return f"{s // 60}:{s % 60:02d}"
+
+
+def proc_alive(pid: int) -> bool:
+    """True if the process still exists (a not-yet-reaped zombie counts as
+    alive — the runner reaps it shortly). Used by /stop to tell a run that
+    already finished from one that still needs interrupting."""
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
 
 
 async def stop_run_process(pid: int, grace: float) -> bool:
