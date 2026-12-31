@@ -307,6 +307,10 @@ AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
 # this one does. 0 = no limit.
 AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "3600"))
 
+# Grace period (sec) between the SIGINT that /stop sends to the agent process
+# and the SIGKILL that follows if it is still alive. 0 — kill immediately.
+STOP_GRACE_SECONDS: int = int(os.getenv("STOP_GRACE_SECONDS", "30"))
+
 # Per-attempt ceiling on a Telegram media download (sec). MTProto can hang
 # silently (no exception), and the retry loop only fires on exceptions — without
 # this a hung download would wait forever. 0 = no limit.

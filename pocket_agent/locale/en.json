@@ -77,7 +77,7 @@
   "runner.timeout_diag": "\n\n(diagnostics: {tail})",
   "runner.cap_exceeded": "⏱️ The run exceeded the overall time limit ({minutes} min) and was stopped. Try a shorter or more specific request.",
   "runner.run_error": "⚠️ Agent launch error (code {code}):\n{tail}",
-  "runner.command_hint": "📖 Available commands:\n/start — start and choose a project\n/list — list available projects\n/switch <name> — switch to a project\n/new [name] — create a new project\n/status — current project and session\n/config KEY=VALUE ... — change a live setting; with no args — show the editable ones\n/clear — first automatically call /clearattach (clean attachments), then send to the agent (reset context)\n/clear all — reset EVERY project under the current root: attachments + the bot's agent sessions (no agent call)\n/clearattach [all] — delete downloaded attachments of the current project, or of ALL projects with 'all' ({where})\n/attachsize [all] — show the number and size of downloaded attachments (current project, or ALL with 'all')\n/kill — kill the bot's stuck run right now (usually not needed — hung runs are stopped automatically)\n{sandbox_cmd} <command/text> — work in the sandbox in any chat (SANDBOX_ROOT)\n/help — this help",
+  "runner.command_hint": "📖 Available commands:\n/start — start and choose a project\n/list — list available projects\n/switch <name> — switch to a project\n/new [name] — create a new project\n/status — current project and session\n/config KEY=VALUE ... — change a live setting; with no args — show the editable ones\n/clear — first automatically call /clearattach (clean attachments), then send to the agent (reset context)\n/clear all — reset EVERY project under the current root: attachments + the bot's agent sessions (no agent call)\n/clearattach [all] — delete downloaded attachments of the current project, or of ALL projects with 'all' ({where})\n/attachsize [all] — show the number and size of downloaded attachments (current project, or ALL with 'all')\n/kill — kill the bot's stuck run right now (usually not needed — hung runs are stopped automatically)\n/stop — stop the current run of this chat (if the queue is not empty, asks what to stop)\n/watch — show the live progress of the current run in this chat (every minute, one editable message)\n{sandbox_cmd} <command/text> — work in the sandbox in any chat (SANDBOX_ROOT)\n/help — this help",
   "err.timeout": "Telegram connection failure — no response from server",
   "err.no_network": "No network access — cannot resolve host",
   "err.no_connection": "No connection to Telegram",
@@ -182,5 +182,18 @@
   "attach.type_game": "game/animation",
   "attach.type_webapp": "web-app data",
   "attach.type_paid": "paid media",
-  "attach.type_unknown": "unknown attachment"
+  "attach.type_unknown": "unknown attachment",
+  "cmd.stop_idle": "Nothing is running right now.",
+  "cmd.stop_confirm": "⏹ Stopping the run…",
+  "cmd.stop_done": "Stopped after {secs}.",
+  "cmd.stop_stale": "The run has already finished.",
+  "cmd.stop_ask": "What should I stop?",
+  "cmd.stop_btn_current": "Only the current run",
+  "cmd.stop_btn_all": "Current + the whole queue",
+  "cmd.watch_idle": "There is no active run right now.",
+  "cmd.watch_on": "Watching enabled — I'll show the progress every minute.",
+  "cmd.watch_off": "Watching disabled.",
+  "cmd.watch_thinking": "agent is thinking",
+  "cmd.watch_line": "⏳ Running {dur} | Project: {proj} | Last tool: {event} | Session: {sid}",
+  "cmd.status_run": "Running: {dur} | Last tool: {event} | Session: {sid}"
 }

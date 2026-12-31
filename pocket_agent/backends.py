@@ -393,6 +393,46 @@ def parse_output(lines: Iterable[str]) -> AgentResult:
     return _claude_parse(lines)
 
 
+def describe_event(line: str) -> Optional[dict]:
+    """Compact description of one agent stream line for the live status
+    (/watch heartbeat, /status snapshot). Backend-independent: it detects the
+    shape itself. Returns None for lines it doesn't understand.
+
+    Shapes: {"kind": "tool", "name": ...} — the agent is doing something;
+    {"kind": "init", "session_id": ...} — a session id appeared in the stream;
+    {"kind": "result"} — the run is finishing.
+    """
+    try:
+        event = json.loads(line)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    # claude stream-json events.
+    etype = event.get("type")
+    if etype == "system":
+        sid = event.get("session_id")
+        if event.get("subtype") == "init" and sid:
+            return {"kind": "init", "session_id": str(sid)}
+        return None
+    if etype == "assistant":
+        content = event.get("message", {}).get("content", [])
+        for block in content if isinstance(content, list) else []:
+            if isinstance(block, dict) and block.get("type") == "tool_use":
+                return {"kind": "tool", "name": str(block.get("name") or "?")}
+        return None
+    if etype == "result":
+        return {"kind": "result"}
+    # opencode json events: tool calls live in "part", session ids on every event.
+    part = event.get("part")
+    if isinstance(part, dict) and part.get("type") == "tool":
+        return {"kind": "tool", "name": str(part.get("tool") or "?")}
+    sid = event.get("sessionID")
+    if sid:
+        return {"kind": "init", "session_id": str(sid)}
+    return None
+
+
 def handle_clear(prompt: str, cwd: Path,
                  resume_session_id: Optional[str] = None) -> Optional[AgentResult]:
     """/clear interception. Returns None when the CLI handles /clear itself.

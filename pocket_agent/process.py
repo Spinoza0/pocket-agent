@@ -11,7 +11,10 @@ import os
 import re
 import signal
 import subprocess
+import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Optional
 
 from . import i18n
 
@@ -167,6 +170,94 @@ _bot_proc_pids: set[int] = set()
 
 # Background asyncio tasks (agent calls). Kept so /kill can cancel them.
 _active_tasks: set["asyncio.Task"] = set()
+
+
+# --- Per-chat run registry: /stop, /watch and /status read it ----------------
+
+@dataclass
+class ChatRun:
+    """Live state of the chat's currently running agent call. Registered by
+    handlers._run_and_reply right after it takes the per-chat lock, removed in
+    its finally. /stop acts on it, /watch updates it, /status snapshots it."""
+    task: "asyncio.Task"
+    started_at: float                   # time.monotonic() at registration
+    gen: int                            # chat-run generation at start (revival guard)
+    project: str = ""                   # project name, for /watch and /status
+    pid: Optional[int] = None           # agent process pid (set via run_agent's on_spawn)
+    last_event: str = ""                # last tool/event description from the stream
+    session_id: str = ""                # session id seen in the stream (init event)
+    stopped: bool = False               # /stop was requested for this run
+    watching: bool = False              # /watch heartbeat is on for this run
+    watch_msg: object = None            # the chat message the heartbeat edits
+    watch_task: Optional["asyncio.Task"] = None
+
+
+_chat_runs: dict[str, ChatRun] = {}
+# Tasks per chat key (running + queued), in creation order — /stop cancels them.
+_chat_run_tasks: dict[str, list["asyncio.Task"]] = {}
+# Per-chat generation counter: /switch, /new and /clear all bump it while a run
+# is in flight; the run then skips writing its session back, so a forgotten
+# session is not revived by the run that was already under way.
+_chat_run_gen: dict[str, int] = {}
+
+
+def register_run(chat_key: str, task, project: str = "", gen: int = 0) -> ChatRun:
+    run = ChatRun(task=task, started_at=time.monotonic(), gen=gen, project=project)
+    _chat_runs[chat_key] = run
+    return run
+
+
+def get_run(chat_key: str) -> Optional[ChatRun]:
+    return _chat_runs.get(chat_key)
+
+
+def unregister_run(chat_key: str, run: ChatRun) -> None:
+    if _chat_runs.get(chat_key) is run:
+        del _chat_runs[chat_key]
+
+
+def current_run_gen(chat_key: str) -> int:
+    return _chat_run_gen.get(chat_key, 0)
+
+
+def bump_run_gen(chat_key: str) -> int:
+    g = current_run_gen(chat_key) + 1
+    _chat_run_gen[chat_key] = g
+    return g
+
+
+def fmt_dur(secs: float) -> str:
+    """Human-readable duration as "m:ss"."""
+    s = max(0, int(secs))
+    return f"{s // 60}:{s % 60:02d}"
+
+
+async def stop_run_process(pid: int, grace: float) -> bool:
+    """Stop an agent process group the way ESC does: SIGINT, a grace period,
+    then SIGKILL if the process is still alive. Returns True if the process
+    exited on its own within the grace, False if it had to be killed."""
+    try:
+        pgid = os.getpgid(pid)
+    except ProcessLookupError:
+        return True  # already gone — nothing to stop
+    try:
+        os.killpg(pgid, signal.SIGINT)
+    except ProcessLookupError:
+        return True
+    except OSError:
+        return False
+    deadline = time.monotonic() + max(0.0, grace)
+    while time.monotonic() < deadline:
+        try:
+            os.kill(pid, 0)  # liveness probe
+        except OSError:
+            return True      # exited on its own — graceful stop
+        await asyncio.sleep(0.5)
+    try:
+        os.killpg(pgid, signal.SIGKILL)
+    except OSError:
+        pass
+    return False
 
 
 def _count_group(gid: int) -> int:

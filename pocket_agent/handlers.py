@@ -19,9 +19,19 @@ logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
 from .sessions import session_key, store
 from .access import _allowed, _author, _is_allowed_user, author_label
-from .process import _active_tasks, _bot_proc_pids, _start_bg
+from .process import (
+    _active_tasks,
+    _bot_proc_pids,
+    _start_bg,
+    _chat_run_tasks,
+    register_run,
+    unregister_run,
+    current_run_gen,
+    fmt_dur,
+)
 from .retry import _retry_backoff_delay, _run_with_retry, download_media_with_retry
-from .commands import _clear_attach, on_command
+from .commands import _clear_attach, on_command, _delete_watch_msg
+from .backends import describe_event
 from .attach import (
     _delete_path,
     _has_any_attach,
@@ -49,6 +59,31 @@ def _chat_lock(chat_key: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _chat_locks[chat_key] = lock
     return lock
+
+
+def _launch_run(client, message, st, prompt: str, image_paths, cwd, sandbox: bool = False):
+    """Launch _run_and_reply as a background task and track it per chat key
+    (_chat_run_tasks) so /stop can cancel queued runs of the same chat."""
+    chat_key = session_key(message.chat.id, sandbox)
+    task = _start_bg(
+        _run_and_reply(client, message, st, prompt, image_paths,
+                        cwd=cwd, sandbox=sandbox)
+    )
+    tasks = _chat_run_tasks.setdefault(chat_key, [])
+    tasks.append(task)
+
+    def _forget(t):
+        try:
+            tasks.remove(t)
+        except ValueError:
+            pass
+
+    # Tests may replace _start_bg with a mock returning a plain coroutine —
+    # only a real Task supports done callbacks.
+    add_cb = getattr(task, "add_done_callback", None)
+    if add_cb is not None:
+        add_cb(_forget)
+    return task
 
 
 async def on_sandbox(client, message: Message):
@@ -257,7 +292,7 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
 
     # We don't pass session_id — _run_and_reply resumes the chat's own stored
     # session (UserState.chat_sessions, keyed by session_key), or starts a new one.
-    _start_bg(_run_and_reply(client, message, st, text, [], cwd=project_root, sandbox=sandbox))
+    _launch_run(client, message, st, text, [], cwd=project_root, sandbox=sandbox)
 
 
 def _author_block(message: Message) -> str:
@@ -320,8 +355,6 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         if rctx.image_paths:
             image_paths = list(rctx.image_paths) + list(image_paths or [])
     chat_key = session_key(message.chat.id, sandbox)
-    if not resume_session_id:
-        resume_session_id = st.chat_sessions.get(chat_key)
     # Serialize the runs of this chat (see _chat_lock). If a previous run of
     # this chat is still going, say so in the indicator — otherwise "working"
     # would lie about a run that is only queued behind the busy one.
@@ -365,6 +398,31 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         await _cleanup_busy()
         raise
     try:
+        # Stale-resume fix: read the stored session only AFTER the lock. A
+        # queued message must continue the session the previous run just
+        # created — not the one that existed when both runs were queued.
+        if not resume_session_id:
+            resume_session_id = st.chat_sessions.get(chat_key)
+        # Run registry for /stop, /watch and /status. gen — the chat generation
+        # at start time: if /switch, /new or /clear all forgets this chat's
+        # session while the run is in flight, the write-back below is skipped
+        # (revival guard), so the cleanup is not undone by the old run.
+        gen = current_run_gen(chat_key)
+        run = register_run(chat_key, asyncio.current_task(),
+                            project=Path(project).name, gen=gen)
+
+        def _on_spawn(pid: int):
+            run.pid = pid
+
+        def _on_event(line: str):
+            desc = describe_event(line)
+            if not desc:
+                return
+            if desc.get("kind") == "tool":
+                run.last_event = desc.get("name", "")
+            elif desc.get("kind") == "init":
+                run.session_id = desc.get("session_id", "")
+
         try:
             # Model switch when it's unavailable (issue #5): if the main model
             # didn't answer (API Error / Cannot connect / 502 / 503), we retry
@@ -406,6 +464,8 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                     image_paths=image_paths,
                     proc_registry=_bot_proc_pids,
                     command_args=chosen,
+                    on_spawn=_on_spawn,
+                    on_event=_on_event,
                 )
                 # The model answered or the limit is reached — exit; else pause and
                 # next attempt (with a diff. set if there's an alternative).
@@ -426,7 +486,11 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             if prompt.strip() == "/clear":
                 st.chat_sessions.pop(chat_key, None)
             elif result is not None and result.session_id:
-                st.chat_sessions[chat_key] = result.session_id
+                # Revival guard: /switch, /new or /clear all may have forgotten
+                # this chat's session while the run was in flight — writing it
+                # back now would resurrect what the user just cleaned.
+                if current_run_gen(chat_key) == gen:
+                    st.chat_sessions[chat_key] = result.session_id
             store.update(st)
             # If we switched to the fallback set but it also failed (attempts
             # exhausted, model still unavailable) — tell the user explicitly,
@@ -455,11 +519,20 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # several messages (by paragraph boundaries) so nothing is truncated.
             # The reply first, then remove "working": if deleting the indicator
             # hangs (MTProto-proxy failure) the reply still reaches.
-            if text:
+            # /stop was pressed for this run: report the stop instead of the
+            # raw agent text (a SIGINT'd run answers with noise, not an answer).
+            if run.stopped:
+                await _send_with_retry(
+                    message,
+                    i18n.t("cmd.stop_done",
+                            secs=fmt_dur(time.monotonic() - run.started_at)),
+                )
+            elif text:
                 # A markers-only answer has nothing to say — the files speak for
                 # themselves, so no text message (not even a bare "🤖 ") goes out.
                 await _send_split(message, text, cwd=str(project))
-            await _send_result_attachments(client, message, attach_paths, project)
+            if not run.stopped:
+                await _send_result_attachments(client, message, attach_paths, project)
             await _cleanup_busy()
         except FileNotFoundError as e:
             await _cleanup_busy()
@@ -475,6 +548,11 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             await _cleanup_busy()
             await _send_with_retry(message, i18n.t("handlers.error", e=e))
     finally:
+        # Take the run out of the live registry and stop any /watch heartbeat.
+        unregister_run(chat_key, run)
+        if run.watch_task is not None and not run.watch_task.done():
+            run.watch_task.cancel()
+        await _delete_watch_msg(run)
         lock.release()
         # Auto-delete the attachments. If AUTO_DELETE_ATTACH is off — we do NOT
         # delete: the files stay in the project, cleaned manually via /clearattach.
@@ -634,7 +712,7 @@ async def _handle_attachment(
     # itself and keeps it in the session context (no placeholder). We process in
     # the background so subsequent messages aren't blocked.
     # A single algorithm: _run_and_reply resolves the directory's latest session itself.
-    _start_bg(_run_and_reply(client, message, st, caption, [attach_path], cwd=str(project), sandbox=sandbox))
+    _launch_run(client, message, st, caption, [attach_path], cwd=str(project), sandbox=sandbox)
 
 
 async def on_photo(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):

@@ -303,6 +303,31 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   session — one answer for both questions, the first left unanswered (issue
   seen 2026-12-30). The second run now waits; different chats stay parallel.
   While queued, its indicator says `handlers.queued` instead of "working".
+- Per-chat live-run registry (`process._chat_runs`, key = `session_key`):
+  `handlers._run_and_reply` registers a `ChatRun` (task, start time, pid via
+  `run_agent`'s `on_spawn`, last tool event via `on_event` +
+  `backends.describe_event`, session id) right after taking the chat lock and
+  removes it in its `finally`. Consumers: `/stop` — soft stop
+  (`process.stop_run_process`: SIGINT → `STOP_GRACE_SECONDS` → SIGKILL of the
+  group; with a non-empty queue `commands.on_callback_query` asks first via
+  inline buttons, callback data `stopcur:<chat_key>` / `stopall:<chat_key>`,
+  access-checked against `ALLOWED_USERS`); `/watch` — a heartbeat editing ONE
+  chat message every `commands.WATCH_HEARTBEAT_SECONDS`, deleted when the run
+  ends or turned off by a second `/watch`; `/status` — a live snapshot line.
+  `/kill` stays global and hard (SIGKILL everything). `_chat_run_tasks`
+  (filled by `handlers._launch_run`) tracks running + queued tasks per chat so
+  `/stop` can cancel a queue.
+- Session-revival guard (`process._chat_run_gen`): a per-chat generation
+  counter. `/switch`, `/new` and `/clear all` bump it when they forget the
+  chat's session; `_run_and_reply` writes `chat_sessions` back on completion
+  ONLY if the generation is unchanged — a run in flight cannot revive a
+  session the user just cleared (the bug it fixes: `/clear all` during a run,
+  the run finishing, the old session back in the store).
+- Stale-resume fix: `_run_and_reply` reads `st.chat_sessions` only AFTER
+  `await lock.acquire()` — a message queued behind a running one continues the
+  session the previous run just created, not the one that existed when both
+  were queued (before: a new chat with two quick messages produced two
+  separate sessions and the first was orphaned).
 - Auto-stop of hung runs (makes `/kill` mostly unnecessary): `runner._pick_wait`
   waits for the smaller of two windows — `AGENT_TIMEOUT_SECONDS` (idle: no
   output at all) and `AGENT_MAX_RUN_SECONDS` (wall-clock ceiling, stops a run

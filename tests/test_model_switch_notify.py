@@ -55,7 +55,8 @@ class TestModelSwitchNotify(unittest.TestCase):
         calls = []
 
         async def _fake_run_agent(prompt, cwd, resume_session_id=None, image_paths=None,
-                                   proc_registry=None, command_args=None):
+                                   proc_registry=None, command_args=None,
+                                   on_spawn=None, on_event=None):
             calls.append({"prompt": prompt, "cwd": cwd, "command_args": command_args})
             return run_agent_side_effect(calls)
 
