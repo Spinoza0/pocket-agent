@@ -50,6 +50,19 @@ def _is_allowed_user(user_id: int) -> bool:
     return user_id in config.ALLOWED_USERS
 
 
+def _forward_author_allowed(message) -> bool:
+    """Whether a forwarded message's ORIGINAL author is verifiably allowed.
+
+    A forwarded command was typed by someone else; only a visible original user
+    (MessageOriginUser.sender_user) can be checked against ALLOWED_USERS.
+    Channel posts and hidden-name forwards stay unverified → treated as NOT
+    allowed, so their commands do not execute (owner rule, 2026-12-31).
+    """
+    origin = getattr(message, "forward_origin", None)
+    sender = getattr(origin, "sender_user", None) if origin is not None else None
+    return sender is not None and _is_allowed_user(sender.id)
+
+
 def _is_allowed_chat(user_id: int, chat_id: int) -> bool:
     """Whether the chat is allowed for regular messages.
 

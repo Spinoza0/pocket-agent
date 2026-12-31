@@ -120,5 +120,47 @@ class TestOnAllMessageRouting(unittest.TestCase):
         mocks["on_chat"].assert_not_called()
 
 
+class TestForwardedCommandGuard(unittest.TestCase):
+    """A forwarded command was typed by someone else — only commands typed
+    directly by an allowed account may run (owner rule, 2026-12-31)."""
+
+    def _run(self, message, forward_allowed):
+        reply_mock = AsyncMock(return_value=None)
+        fwd_mock = patch.object(handlers, "_forward_author_allowed",
+                                return_value=forward_allowed)
+        with fwd_mock, patch.object(handlers, "_reply", reply_mock):
+            mocks = TestOnAllMessageRouting()._run(message)
+        return mocks, reply_mock
+
+    def test_forwarded_command_from_stranger_hinted_not_executed(self):
+        mocks, reply_mock = self._run(
+            _msg(text="/kill", forward_origin=SimpleNamespace()), False)
+        mocks["on_command"].assert_not_called()
+        mocks["on_chat"].assert_not_called()
+        reply_mock.assert_called_once()
+
+    def test_forwarded_command_from_allowed_author_executes(self):
+        mocks, reply_mock = self._run(
+            _msg(text="/kill", forward_origin=SimpleNamespace()), True)
+        mocks["on_command"].assert_called_once()
+        reply_mock.assert_not_called()
+
+    def test_forwarded_clear_all_from_stranger_hinted(self):
+        mocks, reply_mock = self._run(
+            _msg(text="/clear all", forward_origin=SimpleNamespace()), False)
+        mocks["on_command"].assert_not_called()
+        mocks["on_chat"].assert_not_called()
+        reply_mock.assert_called_once()
+
+    def test_forwarded_plain_text_still_reaches_chat(self):
+        # The guard blocks the COMMAND route only — a forwarded plain message
+        # is still a request for the agent.
+        mocks, reply_mock = self._run(
+            _msg(text="привет", forward_origin=SimpleNamespace()), False)
+        mocks["on_chat"].assert_called_once()
+        mocks["on_command"].assert_not_called()
+        reply_mock.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()
