@@ -61,13 +61,53 @@ def _chat_lock(chat_key: str) -> asyncio.Lock:
     return lock
 
 
-def _launch_run(client, message, st, prompt: str, image_paths, cwd, sandbox: bool = False):
+async def _send_busy_indicator(message, text: str):
+    """Send the "working" indicator with retries (like the answer itself).
+
+    On an inter-DC error ([500 INTERDC_X_CALL_ERROR]) a few attempts are made;
+    if ALL fail — return None and let the run continue anyway: no indicator is
+    better than a blocked agent launch (chats outside the main DC).
+    """
+    async def _send():
+        return await asyncio.wait_for(_reply(message, text), timeout=5)
+    return await _run_with_retry(
+        _send,
+        limit=config.MESSAGE_RETRY_LIMIT,
+        base_delay=config.MESSAGE_RETRY_DELAY,
+        multiplier=1.0,
+        max_delay=config.MESSAGE_RETRY_DELAY,
+    )
+
+
+async def _delete_busy(client, busy_chat, busy_msg_id):
+    """Delete the "working" indicator; a no-op when there is nothing to delete.
+
+    A short timeout: with an unavailable MTProto-proxy Pyrogram would otherwise
+    retry "messages.DeleteMessages" forever and not let the work finish
+    (Ctrl+C) and/or the task be cancelled.
+    """
+    if busy_chat is None or busy_msg_id is None:
+        return
+    try:
+        await asyncio.wait_for(
+            client.delete_messages(busy_chat, busy_msg_id), timeout=3
+        )
+    except Exception:
+        pass
+
+
+def _launch_run(client, message, st, prompt: str, image_paths, cwd, sandbox: bool = False, busy=None):
     """Launch _run_and_reply as a background task and track it per chat key
-    (_chat_run_tasks) so /stop can cancel queued runs of the same chat."""
+    (_chat_run_tasks) so /stop can cancel queued runs of the same chat.
+
+    busy — the "working" indicator already sent by _handle_attachment BEFORE
+    the attachment download; _run_and_reply reuses it instead of sending a
+    second one.
+    """
     chat_key = session_key(message.chat.id, sandbox)
     task = _start_bg(
         _run_and_reply(client, message, st, prompt, image_paths,
-                        cwd=cwd, sandbox=sandbox)
+                        cwd=cwd, sandbox=sandbox, busy=busy)
     )
     tasks = _chat_run_tasks.setdefault(chat_key, [])
     tasks.append(task)
@@ -315,7 +355,7 @@ def _with_author_block(prompt: str, message: Message) -> str:
     return _author_block(message) + "\n" + prompt
 
 
-async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None, sandbox: bool = False):
+async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None, sandbox: bool = False, busy=None):
     """The common point: launch the agent + output the result.
 
     Before processing we send "working", remember its id, and when the agent has
@@ -334,6 +374,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     conversation, sandbox (@helpbot) runs have a SEPARATE one, and a chat
     without a stored session starts a new one. Never the directory's latest
     session — that would leak one chat's context into another chat's run.
+
+    busy — the "working" indicator already sent by _handle_attachment BEFORE
+    the attachment download; it is reused, not sent a second time.
     """
     project = Path(cwd) if cwd else Path(st.project_root)
     # Mask this working dir in every reply/attachment sent during the run.
@@ -341,6 +384,35 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     # Identify the speaker: the agent must know WHO wrote the current message
     # (the owner account vs another allowed user) to apply owner-only rules.
     prompt = _with_author_block(prompt, message)
+
+    chat_key = session_key(message.chat.id, sandbox)
+    # Serialize the runs of this chat (see _chat_lock). If a previous run of
+    # this chat is still going, say so in the indicator — otherwise "working"
+    # would lie about a run that is only queued behind the busy one.
+    lock = _chat_lock(chat_key)
+
+    # The indicator goes out FIRST — before the reply-context download below:
+    # a large quoted file takes minutes over MTProto, and the user must see
+    # the bot is alive during it (issue seen 2026-12-31). _handle_attachment
+    # may have sent it already (before its own download) — then reuse it.
+    if busy is not None:
+        busy_chat = busy.chat.id
+        busy_msg_id = busy.id
+    else:
+        busy_text = i18n.t("handlers.queued") if lock.locked() else i18n.t("handlers.busy")
+        busy = await _send_busy_indicator(message, busy_text)
+        busy_chat = busy.chat.id if busy else None
+        busy_msg_id = busy.id if busy else None
+
+    busy_done = False
+
+    async def _cleanup_busy():
+        nonlocal busy_done
+        if busy_done:
+            return
+        busy_done = True
+        await _delete_busy(client, busy_chat, busy_msg_id)
+
     # If the user replied to a message — feed the quoted content (text + the
     # quoted attachments) to the agent along with the user's own text. The reply
     # context is prepended to the prompt; the quoted files are downloaded into
@@ -348,49 +420,16 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     # anti-loop filter (top-level outgoing+reply) is in on_all_message, so we
     # don't process the bot's own replies. A human reply to a bot message is a
     # valid follow-up and includes that bot message as context.
-    if getattr(message, "reply_to_message", None) is not None:
-        rctx = await collect_reply_context(message, project)
-        if rctx.text_block:
-            prompt = rctx.text_block + "\n" + prompt
-        if rctx.image_paths:
-            image_paths = list(rctx.image_paths) + list(image_paths or [])
-    chat_key = session_key(message.chat.id, sandbox)
-    # Serialize the runs of this chat (see _chat_lock). If a previous run of
-    # this chat is still going, say so in the indicator — otherwise "working"
-    # would lie about a run that is only queued behind the busy one.
-    lock = _chat_lock(chat_key)
-    busy_text = i18n.t("handlers.queued") if lock.locked() else i18n.t("handlers.busy")
-
-    # Send the working indicator and remember its id (chat_id + message_id).
-    # The indicator is sent with retries (like the reply): on an inter-DC error
-    # ([500 INTERDC_X_CALL_ERROR]) we make a few attempts. If ALL fail — skip the
-    # indicator and continue, so the agent launch isn't blocked (otherwise the
-    # bot "goes silent" in chats outside the main DC).
-    busy = None
-    async def _send_busy():
-        return await asyncio.wait_for(_reply(message, busy_text), timeout=5)
-    busy = await _run_with_retry(
-        _send_busy,
-        limit=config.MESSAGE_RETRY_LIMIT,
-        base_delay=config.MESSAGE_RETRY_DELAY,
-        multiplier=1.0,
-        max_delay=config.MESSAGE_RETRY_DELAY,
-    )
-    busy_chat = busy.chat.id if busy else None
-    busy_msg_id = busy.id if busy else None
-
-    async def _cleanup_busy():
-        if busy_chat is not None and busy_msg_id is not None:
-            try:
-                # A short timeout: with an unavailable MTProto-proxy Pyrogram
-                # would otherwise retry "messages.DeleteMessages" forever and not
-                # let the work finish (Ctrl+C) and/or the task be cancelled.
-                await asyncio.wait_for(
-                    client.delete_messages(busy_chat, busy_msg_id), timeout=3
-                )
-            except Exception:
-                pass
-
+    try:
+        if getattr(message, "reply_to_message", None) is not None:
+            rctx = await collect_reply_context(message, project)
+            if rctx.text_block:
+                prompt = rctx.text_block + "\n" + prompt
+            if rctx.image_paths:
+                image_paths = list(rctx.image_paths) + list(image_paths or [])
+    except Exception:
+        await _cleanup_busy()
+        raise
     # Remove the busy indicator if we are cancelled while waiting for the lock.
     try:
         await lock.acquire()
@@ -559,6 +598,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             await _cleanup_busy()
             await _send_with_retry(message, i18n.t("handlers.error", e=e))
     finally:
+        # Safety net: any error path that skipped the explicit _cleanup_busy
+        # above still removes the indicator (a no-op when already cleaned).
+        await _cleanup_busy()
         # Take the run out of the live registry and stop any /watch heartbeat.
         unregister_run(chat_key, run)
         if run.watch_task is not None and not run.watch_task.done():
@@ -685,45 +727,67 @@ async def _handle_attachment(
         return
     project = Path(project_root)
 
-    # A subfolder inside the project for temporary attachments (deleted with the file)
-    attach_dir = project / ".pocket_agent_attach"
-    attach_dir.mkdir(parents=True, exist_ok=True)
+    # The "working" indicator goes out BEFORE the download: a large file takes
+    # minutes over MTProto, and the user must see the bot is alive during it
+    # (the same reason _run_and_reply sends it before collect_reply_context).
+    chat_key = session_key(message.chat.id, sandbox)
+    busy_text = (i18n.t("handlers.queued") if _chat_lock(chat_key).locked()
+                 else i18n.t("handlers.busy"))
+    busy = await _send_busy_indicator(message, busy_text)
 
-    caption = prompt_override if prompt_override is not None else (message.caption or "").strip()
+    async def _drop_busy():
+        await _delete_busy(client,
+                           busy.chat.id if busy else None,
+                           busy.id if busy else None)
 
-    # For photos (sniff_ext) we download with a neutral extension, then refine the
-    # real one by content and rename — so the @path and the type are correct.
-    download_ext = ".img" if sniff_ext else ext
-    fname = f"pocket_agent_{kind}_{time.time_ns()}{download_ext}"
-    attach_path = attach_dir / fname
+    try:
+        # A subfolder inside the project for temporary attachments (deleted with the file)
+        attach_dir = project / ".pocket_agent_attach"
+        attach_dir.mkdir(parents=True, exist_ok=True)
 
-    dl_err = await download_media_with_retry(client, message, attach_path)
-    if dl_err:
-        await _reply(message, i18n.t("handlers.download_fail", kind=kind, e=dl_err))
-        return
+        caption = prompt_override if prompt_override is not None else (message.caption or "").strip()
 
-    if sniff_ext:
-        real_ext = _sniff_image_ext(attach_path)
-        if real_ext != download_ext:
-            renamed = attach_path.with_suffix(real_ext)
-            try:
-                attach_path.rename(renamed)
-                attach_path = renamed
-            except OSError:
-                pass  # couldn't rename — keep as downloaded
+        # For photos (sniff_ext) we download with a neutral extension, then refine the
+        # real one by content and rename — so the @path and the type are correct.
+        download_ext = ".img" if sniff_ext else ext
+        fname = f"pocket_agent_{kind}_{time.time_ns()}{download_ext}"
+        attach_path = attach_dir / fname
 
-    if caption.startswith("/"):
-        # The caption is a command (e.g. /status): handle it, the attachment is irrelevant.
-        attach_path.unlink(missing_ok=True)
-        await on_command(client, message, caption, sandbox=sandbox)
-        return
+        dl_err = await download_media_with_retry(client, message, attach_path)
+        if dl_err:
+            await _drop_busy()
+            await _reply(message, i18n.t("handlers.download_fail", kind=kind, e=dl_err))
+            return
 
-    # An attachment with or without a caption: the caption becomes the prompt. If
-    # there's no caption — go to the agent with an EMPTY prompt: it sees the @file
-    # itself and keeps it in the session context (no placeholder). We process in
-    # the background so subsequent messages aren't blocked.
-    # A single algorithm: _run_and_reply resolves the directory's latest session itself.
-    _launch_run(client, message, st, caption, [attach_path], cwd=str(project), sandbox=sandbox)
+        if sniff_ext:
+            real_ext = _sniff_image_ext(attach_path)
+            if real_ext != download_ext:
+                renamed = attach_path.with_suffix(real_ext)
+                try:
+                    attach_path.rename(renamed)
+                    attach_path = renamed
+                except OSError:
+                    pass  # couldn't rename — keep as downloaded
+
+        if caption.startswith("/"):
+            # The caption is a command (e.g. /status): handle it, the attachment is irrelevant.
+            attach_path.unlink(missing_ok=True)
+            await _drop_busy()
+            await on_command(client, message, caption, sandbox=sandbox)
+            return
+
+        # An attachment with or without a caption: the caption becomes the prompt. If
+        # there's no caption — go to the agent with an EMPTY prompt: it sees the @file
+        # itself and keeps it in the session context (no placeholder). We process in
+        # the background so subsequent messages aren't blocked.
+        # A single algorithm: _run_and_reply resolves the directory's latest session itself.
+        _launch_run(client, message, st, caption, [attach_path],
+                     cwd=str(project), sandbox=sandbox, busy=busy)
+    except BaseException:
+        # Download failed or the task was cancelled (/stop): remove the
+        # indicator before propagating, so a stale "working" never hangs around.
+        await _drop_busy()
+        raise
 
 
 async def on_photo(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):

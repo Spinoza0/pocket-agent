@@ -355,7 +355,13 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 - opencode specifics: `run --format json --auto` (no terminal — permissions
   must auto-approve; `AGENT_PERMISSION_MODE` is claude-only); attachments via
   `--file`; no system-prompt flag — the system parts are prepended to the user
-  prompt (`backends._system_prompt`); `/clear` deletes the session
+  prompt (`backends._system_prompt`); files over 10 MiB are EXCLUDED from
+  `--file` and listed in the prompt text instead (`backends._OPENCODE_FILE_MAX_BYTES`
+  — the CLI rejects them with exit 1, "Cannot attach ... file larger than 10
+  MiB", issue seen 2026-12-31); fatal errors arrive as top-level
+  `{"type":"error","error":{"message":...}}` events — `_opencode_parse` puts
+  `error.message` into the answer text, so the user sees the reason instead of
+  `(empty response)`; `/clear` deletes the session
   (`session delete`) because opencode sessions are immutable — `handle_clear`
   returns an EMPTY result on purpose, and the handlers turn an empty /clear
   answer into `handlers.clear_done_prompt`.
@@ -527,6 +533,13 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   (author + type + quoted text/caption) to the prompt, and downloads the quoted
   attachments into the working dir's `.pocket_agent_attach` (merged into
   `image_paths`), so the agent sees both the question and what it refers to.
+  The "working" indicator is sent BEFORE `collect_reply_context` runs (and
+  `_handle_attachment` sends it before its own download, handing the message to
+  `_run_and_reply` via the `busy` parameter) — a large quoted file used to
+  leave the user without feedback for minutes. Indicator cleanup is guaranteed:
+  every failure path in `_run_and_reply` and `_handle_attachment` calls it, and
+  a `finally` block in `_run_and_reply` is the safety net (a no-op once
+  cleaned — `busy_done` flag).
 - **Anti-loop**: `on_all_message` ignores only messages the bot itself has sent,
   tracked by a register of sent ids (`reply.register_sent` / `is_bot_message`,
   with a 1-hour TTL). In a **userbot** the bot and the owner are the same account,
