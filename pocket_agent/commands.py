@@ -10,12 +10,12 @@ import asyncio
 import time
 from pathlib import Path
 
-from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
+from pyrogram.types import Message
 
 from . import backends, config, i18n, log, sandbox
 from .runner import format_command_hint
 from .sessions import is_safe_project_name, session_key, store
-from .access import _author, _is_allowed_user
+from .access import _author
 from .process import (
     _active_tasks,
     _bot_proc_pids,
@@ -37,25 +37,6 @@ RESERVED_COMMANDS = {
     "start", "help", "list", "switch", "new", "status", "config",
     "kill", "clear", "clearattach", "attachsize", "stop", "watch",
 }
-
-
-def _stop_button_markup(chat_key: str) -> InlineKeyboardMarkup:
-    """The inline keyboard of the chat's working indicator: one button that
-    runs the same stop flow as the /stop command (ask on a non-empty queue)."""
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton(i18n.t("cmd.stop_button"),
-                              callback_data=f"stopask:{chat_key}")],
-    ])
-
-
-def _stop_question_markup(chat_key: str) -> InlineKeyboardMarkup:
-    """The two-button question of WHAT to stop when a queue is present."""
-    return InlineKeyboardMarkup([
-        [InlineKeyboardButton(i18n.t("cmd.stop_btn_current"),
-                              callback_data=f"stopcur:{chat_key}")],
-        [InlineKeyboardButton(i18n.t("cmd.stop_btn_all"),
-                              callback_data=f"stopall:{chat_key}")],
-    ])
 
 
 async def on_command(client, message: Message, text: str, sandbox: bool = False):
@@ -213,10 +194,17 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
 
     elif cmd == "/stop":
         # Stop THIS chat's running agent call (the per-chat equivalent of ESC).
-        # No run — say so. A run plus a non-empty queue — ask WHAT to stop via
-        # inline buttons. A lone run — soft-stop it right away (background task,
-        # so the handler does not hold the single worker during the grace).
+        # No run — say so. A run plus a non-empty queue — ask WHAT to stop in
+        # TEXT: inline buttons do not render on user-account messages (Telegram
+        # strips the keyboard server-side), so the user re-sends /stop with a
+        # target argument. A lone run — soft-stop it right away (background
+        # task, so the handler does not hold the single worker during grace).
         chat_key = session_key(message.chat.id, sandbox)
+        arg = parts[1].lower() if len(parts) > 1 else None
+        if arg not in (None, "current", "all"):
+            await _reply(message, i18n.t("cmd.stop_usage",
+                                          arg=" ".join(parts[1:])))
+            return
         run = get_run(chat_key)
         if run is None:
             # Race: a task may already be starting (indicator phase, before
@@ -231,12 +219,11 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
                 await _reply(message, i18n.t("cmd.stop_idle"))
             return
         queued = len(_chat_run_tasks.get(chat_key, [])) - 1
-        if queued > 0:
-            await _reply(message, i18n.t("cmd.stop_ask"),
-                         reply_markup=_stop_question_markup(chat_key))
+        if queued > 0 and arg is None:
+            await _reply(message, i18n.t("cmd.stop_ask_text", queued=queued))
             return
         await _reply(message, i18n.t("cmd.stop_confirm"))
-        _start_bg(_stop_and_report(chat_key, "current", message))
+        _start_bg(_stop_and_report(chat_key, arg or "current", message))
 
     elif cmd == "/watch":
         # Live progress of THIS chat's running call: a heartbeat message edited
@@ -351,71 +338,6 @@ async def _stop_and_report(chat_key: str, scope: str, origin_msg=None):
     if origin_msg is not None:
         await _reply(origin_msg,
                       i18n.t("cmd.stop_done", secs=fmt_dur(time.monotonic() - t0)))
-
-
-async def on_callback_query(client, cq):
-    """Handle inline-button presses (currently: the /stop question of WHAT to
-    stop). Access-checked like regular messages; a stale query (the run already
-    finished) is reported instead of acted on; a live one launches the stop in
-    the background so the single-worker message handler is not held during the
-    grace period."""
-    user = getattr(cq, "from_user", None)
-    user_id = getattr(user, "id", 0) or 0
-    if not _is_allowed_user(user_id):
-        return
-    data = cq.data or ""
-    if data.startswith("stopask:"):
-        # The stop button on the working indicator: the same flow as /stop —
-        # with a non-empty queue ask WHAT to stop (right on this message),
-        # otherwise stop the current run right away.
-        chat_key = data.split(":", 1)[1]
-        if get_run(chat_key) is None:
-            await _safe_answer(cq, i18n.t("cmd.stop_stale"), alert=True)
-            await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_stale"))
-            return
-        queued = len(_chat_run_tasks.get(chat_key, [])) - 1
-        if queued > 0:
-            await _safe_answer(cq)
-            await _safe_edit(getattr(cq, "message", None),
-                              i18n.t("cmd.stop_ask"),
-                              markup=_stop_question_markup(chat_key))
-            return
-        await _safe_answer(cq)
-        await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_confirm"))
-        _start_bg(_stop_and_report(chat_key, "current", None))
-        return
-    if not (data.startswith("stopcur:") or data.startswith("stopall:")):
-        await _safe_answer(cq)
-        return
-    scope = "all" if data.startswith("stopall:") else "current"
-    chat_key = data.split(":", 1)[1]
-    if get_run(chat_key) is None:
-        await _safe_answer(cq, i18n.t("cmd.stop_stale"), alert=True)
-        await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_stale"))
-        return
-    await _safe_answer(cq)
-    await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_confirm"))
-    _start_bg(_stop_and_report(chat_key, scope, getattr(cq, "message", None)))
-
-
-async def _safe_answer(cq, text: str = "", alert: bool = False):
-    try:
-        await cq.answer(text, show_alert=alert)
-    except Exception:
-        pass
-
-
-async def _safe_edit(msg, text: str, markup=None):
-    """Replace the question message with a plain confirmation (buttons removed),
-    or with a question keyboard when markup is given."""
-    if msg is None:
-        return
-    try:
-        await msg.edit_text(f"{_BOT_EMOJI} {text}",
-                            reply_markup=markup if markup is not None
-                            else InlineKeyboardMarkup([]))
-    except Exception:
-        pass
 
 
 async def _handle_config(message, parts: list[str]):
