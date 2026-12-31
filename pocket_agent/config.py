@@ -305,7 +305,7 @@ AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
 # Complements AGENT_TIMEOUT_SECONDS: a run that keeps writing forever (a retry
 # loop on a flaky site, a toolchain loop) never trips the idle limit — only
 # this one does. 0 = no limit.
-AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "3600"))
+AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "10800"))
 
 # Grace period (sec) between the SIGINT that /stop sends to the agent process
 # and the SIGKILL that follows if it is still alive. 0 — kill immediately.
