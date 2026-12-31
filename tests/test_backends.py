@@ -1,8 +1,10 @@
 """Unit tests for backends.py: building the launch command and parsing output
 for each agent backend (claude and opencode)."""
 
+import os
 import shlex
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -217,6 +219,82 @@ class TestOpencodeBuildCommand(unittest.TestCase):
         self.assertIn("provider/model", cmd)
 
 
+class TestOpencodeOversizedFiles(unittest.TestCase):
+    """`opencode run --file` rejects files larger than 10 MiB outright
+    (exit 1, "Cannot attach ... file larger than 10 MiB"), killing the whole
+    run. Such files must be excluded from --file and named in the prompt
+    text instead (issue seen 2026-12-31: quoted videos >10 MiB)."""
+
+    def setUp(self):
+        self._patches = [
+            patch.object(config, "AGENT_BACKEND", "opencode"),
+            patch.object(config, "AGENT_COMMAND", "opencode"),
+            patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "AGENT_GENDER", ""),
+        ]
+        for p in self._patches:
+            p.start()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+
+    def _file(self, name: str, size: int) -> Path:
+        p = Path(self._tmp.name) / name
+        p.touch()
+        os.truncate(p, size)  # sparse — st_size is what the build command sees
+        return p
+
+    def test_oversized_file_not_passed_via_file_flag(self):
+        big = self._file("big.mp4", 11 * 1024 * 1024)
+        cmd = build_command("look", Path("/tmp"), image_paths=[big])
+        self.assertNotIn("--file", cmd)
+        # The file is named in the prompt with its size and a read-it hint.
+        text = cmd[-1]
+        self.assertIn(str(big), text)
+        self.assertIn("11.0 MiB", text)
+        self.assertIn("shell tools", text)
+
+    def test_undersized_file_still_passed_via_file_flag(self):
+        small = self._file("small.png", 512 * 1024)
+        cmd = build_command("look", Path("/tmp"), image_paths=[small])
+        self.assertEqual(cmd.count("--file"), 1)
+        self.assertEqual(cmd[cmd.index("--file") + 1], str(small))
+
+    def test_exactly_10mib_is_still_passed(self):
+        # opencode rejects only files LARGER than 10 MiB — the boundary passes.
+        edge = self._file("edge.bin", 10 * 1024 * 1024)
+        cmd = build_command("x", Path("/tmp"), image_paths=[edge])
+        self.assertIn("--file", cmd)
+
+    def test_mixed_sizes_only_small_files_get_the_flag(self):
+        big = self._file("big.mp4", 25 * 1024 * 1024)
+        small = self._file("small.png", 1024)
+        cmd = build_command("look", Path("/tmp"), image_paths=[big, small])
+        self.assertEqual(cmd.count("--file"), 1)
+        self.assertEqual(cmd[cmd.index("--file") + 1], str(small))
+        self.assertIn(str(big), cmd[-1])
+
+    def test_oversized_file_with_empty_prompt(self):
+        # No caption — the note itself becomes the prompt: the agent still
+        # gets the file named, instead of the run dying on --file.
+        big = self._file("big.mp4", 11 * 1024 * 1024)
+        cmd = build_command("", Path("/tmp"), image_paths=[big])
+        self.assertNotIn("--file", cmd)
+        self.assertIn(str(big), cmd[-1])
+
+    def test_missing_file_still_passed_via_file_flag(self):
+        # stat fails (no such file) — keep the old behavior: pass --file and
+        # let opencode complain about the file itself.
+        ghost = Path(self._tmp.name) / "ghost.bin"
+        cmd = build_command("x", Path("/tmp"), image_paths=[ghost])
+        self.assertEqual(cmd.count("--file"), 1)
+        self.assertEqual(cmd[cmd.index("--file") + 1], str(ghost))
+
+
 class TestOpencodeParse(unittest.TestCase):
     """Parsing the `--format json` event stream."""
 
@@ -255,6 +333,31 @@ class TestOpencodeParse(unittest.TestCase):
         res = parse_output([])
         self.assertEqual(res.text, "")
         self.assertEqual(res.session_id, "")
+
+    def test_error_event_message_becomes_text(self):
+        # opencode reports fatal launch errors as a top-level event, NOT
+        # inside a "part" — the message must surface as the answer text,
+        # otherwise the user only gets "(empty response)".
+        lines = [
+            '{"type":"error","error":{"type":"unknown","message":"Cannot attach a directory, special file, or file larger than 10 MiB: /tmp/proj/big.mp4"}}',
+        ]
+        res = parse_output(lines)
+        self.assertIn("larger than 10 MiB", res.text)
+        self.assertIn("/tmp/proj/big.mp4", res.text)
+
+    def test_error_event_alongside_normal_text(self):
+        lines = [
+            '{"type":"text","sessionID":"ses_1","part":{"type":"text","text":"Hello"}}',
+            '{"type":"error","error":{"type":"unknown","message":"boom"}}',
+        ]
+        res = parse_output(lines)
+        self.assertIn("Hello", res.text)
+        self.assertIn("boom", res.text)
+
+    def test_error_event_without_message_yields_empty_text(self):
+        lines = ['{"type":"error","error":{"type":"unknown"}}']
+        res = parse_output(lines)
+        self.assertEqual(res.text, "")
 
 
 class TestOpencodeLatestSession(unittest.TestCase):

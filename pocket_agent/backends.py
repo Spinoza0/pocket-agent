@@ -205,6 +205,26 @@ def _opencode_latest_session(cwd: Path) -> Optional[str]:
     return sids[0] if sids else None
 
 
+# `opencode run --file` rejects files larger than 10 MiB outright (exit 1,
+# "Cannot attach a directory, special file, or file larger than 10 MiB: ..."),
+# which killed the whole agent run (issue seen 2026-12-31). Such files are
+# named in the prompt text instead — the agent reads them from disk itself.
+_OPENCODE_FILE_MAX_BYTES = 10 * 1024 * 1024
+
+
+def _opencode_oversized_note(paths: list[Path]) -> str:
+    """The prompt block listing the attachments too large for --file.
+
+    Agent-facing technical text (like ATTACHMENT_SYSTEM_PROMPT) — no locale
+    keys, one default.
+    """
+    lines = [f"- {p} ({p.stat().st_size / (1024 * 1024):.1f} MiB)" for p in paths]
+    return ("[Large attachments — over the 10 MiB file limit, NOT passed as "
+            "files. They are in your working directory; read them yourself "
+            "with shell tools (ffprobe, ffmpeg, image tools):\n"
+            + "\n".join(lines))
+
+
 def _opencode_build_command(
     prompt: str,
     cwd: Path,
@@ -226,12 +246,25 @@ def _opencode_build_command(
     cmd += ["run", "--format", "json", "--auto"]
     if resume_session_id:
         cmd += ["--session", resume_session_id]
+    oversized: list[Path] = []
     for p in image_paths or []:
-        cmd += ["--file", str(p)]
+        try:
+            too_big = p.stat().st_size > _OPENCODE_FILE_MAX_BYTES
+        except OSError:
+            # stat failed — keep the old behavior: pass --file and let
+            # opencode complain about the file itself.
+            too_big = False
+        if too_big:
+            oversized.append(p)
+        else:
+            cmd += ["--file", str(p)]
     text = prompt.strip()
     joined = _system_prompt()
     if joined:
         text = f"{joined}\n\n{text}" if text else joined
+    if oversized:
+        note = _opencode_oversized_note(oversized)
+        text = f"{text}\n\n{note}" if text else note
     # An empty message is allowed when files are attached (opencode run [message])
     if text:
         cmd.append(text)
@@ -258,6 +291,16 @@ def _opencode_parse(lines: Iterable[str]) -> AgentResult:
         sid = event.get("sessionID")
         if sid:
             res.session_id = str(sid)
+        # Fatal launch errors arrive as a top-level event, NOT inside a
+        # "part": {"type":"error","error":{"type":"unknown","message":"..."}}.
+        # Surface the message as the answer text — otherwise the user only
+        # gets "(empty response)" while the journal holds the real reason.
+        if event.get("type") == "error":
+            err = event.get("error")
+            msg = err.get("message") if isinstance(err, dict) else None
+            if msg:
+                text_parts.append(str(msg))
+            continue
         part = event.get("part")
         if not isinstance(part, dict):
             continue
