@@ -67,6 +67,10 @@ class TestAuthorLabel(unittest.TestCase):
         access.OWNER_ID = None
         label = access.author_label(_msg(from_user=None))
         self.assertIn("99", label)
+        # No channel/chat decoration without a title — a bare id only
+        # (owner rule, 2026-12-31).
+        self.assertNotIn(i18n.t("prompt.fwd_channel").strip(), label)
+        self.assertNotIn(i18n.t("prompt.fwd_chat").strip(), label)
 
     def test_author_block_format(self):
         access.OWNER_ID = 42

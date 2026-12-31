@@ -2,6 +2,7 @@
 
 from typing import Optional
 
+from pyrogram import enums
 from pyrogram.types import Message
 
 from . import config, i18n
@@ -20,30 +21,103 @@ def is_owner(user_id: int) -> bool:
     return OWNER_ID is not None and user_id == OWNER_ID
 
 
+def _user_label(fu) -> str:
+    """Name/@username/id label for a User object, plus the OWNER tag.
+
+    The id always goes in — names and @usernames can collide; the id cannot.
+    """
+    name = " ".join(x for x in (getattr(fu, "first_name", None),
+                                getattr(fu, "last_name", None)) if x)
+    username = getattr(fu, "username", None)
+    uid = getattr(fu, "id", None)
+    parts = [p for p in (name, f"@{username}" if username else "") if p]
+    if uid is not None:
+        parts.append(f"id={uid}")
+    label = ", ".join(parts)
+    if uid is not None and is_owner(uid):
+        label += i18n.t("prompt.owner_tag")
+    return label
+
+
+def _forward_origin_label(message) -> str:
+    """The " (original: ...)" suffix for a FORWARDED message; "" otherwise.
+
+    Telegram's forward header keeps the original author SEPARATELY from
+    from_user, which is the FORWARDER. Without this suffix the prompt shows
+    the forwarder as the author of the content — and the agent treats a
+    forwarded post's plan as the forwarder's own idea (issue seen
+    2026-12-31: a forwarded «Лепра» channel post was attributed to the
+    owner, who then only asked "будем так делать?"). Kurigram fills
+    forward_origin: MessageOriginUser (sender_user), MessageOriginHiddenUser
+    (sender_user_name), MessageOriginChat (sender_chat, author_signature),
+    MessageOriginChannel (chat, author_signature).
+    """
+    origin = getattr(message, "forward_origin", None)
+    if origin is None:
+        return ""
+    orig = ""
+    sender = getattr(origin, "sender_user", None)
+    if sender is not None:
+        orig = i18n.t("prompt.fwd_original") + _user_label(sender)
+    else:
+        uname = getattr(origin, "sender_user_name", None)
+        if uname:
+            # An imported post carries the original author's name in
+            # sender_user_name too — "импорт" is the accurate label.
+            if getattr(origin, "type", None) == enums.MessageOriginType.IMPORT:
+                orig = i18n.t("prompt.fwd_import") + f"«{uname}»"
+            else:
+                orig = i18n.t("prompt.fwd_hidden") + f"«{uname}»"
+        else:
+            chat = getattr(origin, "sender_chat", None) or getattr(origin, "chat", None)
+            if chat is not None:
+                title = getattr(chat, "title", None)
+                cid = getattr(chat, "id", None)
+                if getattr(origin, "sender_chat", None) is not None:
+                    kind = i18n.t("prompt.fwd_chat")
+                else:
+                    kind = i18n.t("prompt.fwd_channel")
+                orig = kind + f"«{title}»" if title else kind + f"id={cid}"
+    if not orig:
+        return ""
+    sig = getattr(origin, "author_signature", None)
+    if sig:
+        orig += i18n.t("prompt.fwd_signature") + f"«{sig}»"
+    return f" ({orig})"
+
+
 def author_label(message: Message) -> str:
     """Human-readable author label for agent prompts: name, @username, id,
-    OWNER tag when the author is the owner.
+    OWNER tag when the author is the owner, plus the ORIGINAL author when the
+    message is a forward ("<forwarder> (original: <original author>)").
 
     The agent needs to know WHO wrote a message (the current one or a quoted
     one) — names can collide, the id cannot. The OWNER tag lets owner-only
-    rules (e.g. secret disclosure) be applied reliably.
+    rules (e.g. secret disclosure) be applied reliably. The forward suffix
+    keeps the agent from confusing the forwarder with the content's author:
+    a command or plan inside a forward belongs to the ORIGINAL author, not
+    to the person who forwarded it (system prompt: QUOTE_CONTEXT_SYSTEM_PROMPT).
     """
     fu = getattr(message, "from_user", None)
     if fu is not None:
-        name = " ".join(x for x in (getattr(fu, "first_name", None),
-                                    getattr(fu, "last_name", None)) if x)
-        username = getattr(fu, "username", None)
-        uid = fu.id
+        label = _user_label(fu)
     else:
-        name = ""
-        username = None
-        uid = message.chat.id
-    parts = [p for p in (name, f"@{username}" if username else "") if p]
-    # The id always goes in — names and @usernames can collide; the id cannot.
-    label = ", ".join(parts + [f"id={uid}"])
-    if is_owner(uid):
-        label += i18n.t("prompt.owner_tag")
-    return label
+        # A channel message: no from_user, so the chat is the author. The
+        # title goes in — "от: id=-100500" tells the agent nothing; a reply
+        # to a channel post must show WHICH channel (owner rule, 2026-12-31).
+        chat = message.chat
+        title = getattr(chat, "title", None)
+        cid = getattr(chat, "id", None)
+        if title:
+            ctype = getattr(chat, "type", None)
+            kind = i18n.t("prompt.fwd_channel") \
+                if ctype in (enums.ChatType.CHANNEL,
+                              enums.ChatType.CHANNEL.value) \
+                else i18n.t("prompt.fwd_chat")
+            label = f"{kind}«{title}», id={cid}"
+        else:
+            label = f"id={cid}"
+    return label + _forward_origin_label(message)
 
 
 def _is_allowed_user(user_id: int) -> bool:
