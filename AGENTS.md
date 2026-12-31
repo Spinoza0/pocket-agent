@@ -311,7 +311,9 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   (`process.stop_run_process`: SIGINT → `STOP_GRACE_SECONDS` → SIGKILL of the
   group; with a non-empty queue `commands.on_callback_query` asks first via
   inline buttons, callback data `stopcur:<chat_key>` / `stopall:<chat_key>`,
-  access-checked against `ALLOWED_USERS`); `/watch` — a heartbeat editing ONE
+  access-checked against `ALLOWED_USERS`); the working-indicator message
+  carries a `stopask:<chat_key>` button running the same flow (queue check →
+  ask on the spot via `_safe_edit` markup, or stop now); `/watch` — a heartbeat editing ONE
   chat message every `commands.WATCH_HEARTBEAT_SECONDS`, deleted when the run
   ends or turned off by a second `/watch`; `/status` — a live snapshot line.
   `/kill` stays global and hard (SIGKILL everything). `_chat_run_tasks`
