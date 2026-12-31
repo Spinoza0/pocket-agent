@@ -30,7 +30,7 @@ from .process import (
     fmt_dur,
 )
 from .retry import _retry_backoff_delay, _run_with_retry, download_media_with_retry
-from .commands import _clear_attach, on_command, _delete_watch_msg, _stop_button_markup
+from .commands import _clear_attach, on_command, _delete_watch_msg
 from .backends import describe_event
 from .attach import (
     _delete_path,
@@ -368,10 +368,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     # bot "goes silent" in chats outside the main DC).
     busy = None
     async def _send_busy():
-        return await asyncio.wait_for(
-            _reply(message, busy_text,
-                    reply_markup=_stop_button_markup(chat_key)),
-            timeout=5)
+        return await asyncio.wait_for(_reply(message, busy_text), timeout=5)
     busy = await _run_with_retry(
         _send_busy,
         limit=config.MESSAGE_RETRY_LIMIT,

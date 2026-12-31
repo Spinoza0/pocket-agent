@@ -130,11 +130,6 @@ class _CmdBase(unittest.TestCase):
         st.chat_sessions = {}
         return st
 
-    def _cq(self, data, user_id=777):
-        msg = _FakeMsg()
-        return SM(data=data, from_user=SM(id=user_id), message=msg,
-                   answer=AsyncMock())
-
     def _run_command(self, text, sandbox=False):
         st = self._st()
         self.store.get_or_init.return_value = st
@@ -164,14 +159,55 @@ class TestStopCommand(_CmdBase):
         self.bg.assert_called_once()
         self.bg.call_args.args[0].close()
 
-    def test_queue_present_asks_with_buttons(self):
+    def test_queue_present_asks_with_commands_in_text(self):
+        # Inline buttons do not render on user-account messages (Telegram
+        # strips the keyboard server-side), so the question is plain text
+        # carrying the full list of /stop command variants.
         run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
         process._chat_run_tasks["1"] = [run.task, MagicMock(), MagicMock()]
         with patch.object(commands, "get_run", return_value=run):
             self._run_command("/stop")
-        self.assertEqual(self.reply.call_args.args[1], i18n.t("cmd.stop_ask"))
-        kb = self.reply.call_args.kwargs.get("reply_markup")
-        self.assertIsNotNone(kb)
+        self.assertEqual(
+            self.reply.call_args.args[1],
+            i18n.t("cmd.stop_ask_text", queued=2))
+        self.assertIsNone(self.reply.call_args.kwargs.get("reply_markup"))
+        self.bg.assert_not_called()
+
+    def test_stop_current_argument_with_queue_stops_without_asking(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        process._chat_run_tasks["1"] = [run.task, MagicMock()]
+        with patch.object(commands, "get_run", return_value=run):
+            self._run_command("/stop CURRENT")  # case-insensitive
+        self.assertEqual(self.reply.call_args.args[1],
+                         i18n.t("cmd.stop_confirm"))
+        self.bg.assert_called_once()
+        self.bg.call_args.args[0].close()
+
+    def test_stop_all_argument_stops_run_and_cancels_queue(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        run.pid = 12345
+        queued = MagicMock()
+        queued.done.return_value = False
+        process._chat_run_tasks["1"] = [run.task, queued]
+        with patch.object(commands, "get_run", return_value=run), \
+             patch.object(commands, "proc_alive", return_value=True):
+            self._run_command("/stop all")
+            self.bg.assert_called_once()
+            asyncio.run(self.bg.call_args.args[0])
+        self.assertTrue(run.stopped)
+        self.stop_proc.assert_awaited_once_with(12345,
+                                                config.STOP_GRACE_SECONDS)
+        queued.cancel.assert_called_once()
+
+    def test_stop_bad_argument_shows_usage_with_all_variants(self):
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
+        process._chat_run_tasks["1"] = [run.task]
+        with patch.object(commands, "get_run", return_value=run):
+            self._run_command("/stop всё")
+        text = self.reply.call_args.args[1]
+        self.assertEqual(text, i18n.t("cmd.stop_usage", arg="всё"))
+        self.assertIn("/stop current", text)
+        self.assertIn("/stop all", text)
         self.bg.assert_not_called()
 
     def test_stop_in_sandbox_context_uses_sandbox_key(self):
@@ -211,53 +247,6 @@ class TestWatchCommand(_CmdBase):
         self.assertFalse(run.watching)
         wm.delete.assert_awaited_once()
         self.assertEqual(self.reply.call_args.args[1], i18n.t("cmd.watch_off"))
-
-
-class TestCallbackQuery(_CmdBase):
-    def test_stale_run_reported(self):
-        cq = self._cq("stopcur:1")
-        with patch.object(commands, "get_run", return_value=None):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        cq.answer.assert_awaited_once()
-        self.assertTrue(cq.answer.call_args.kwargs.get("show_alert"))
-        cq.message.edit_text.assert_awaited_once()
-        self.bg.assert_not_called()
-
-    def test_stopcur_launches_current_scope(self):
-        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
-        cq = self._cq("stopcur:1")
-        with patch.object(commands, "get_run", return_value=run):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        cq.answer.assert_awaited_once()
-        self.bg.assert_called_once()
-        # The question message is edited into the confirmation.
-        self.assertEqual(cq.message.edit_text.await_count, 1)
-        # The background coroutine is mocked, not run — close it to silence
-        # the "never awaited" warning.
-        self.bg.call_args.args[0].close()
-
-    def test_stopall_scope_reaches_stop_and_report(self):
-        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
-        run.pid = 12345
-        process._chat_runs["1"] = run
-        cq = self._cq("stopall:1")
-        with patch.object(commands, "get_run", return_value=run), \
-             patch.object(commands, "proc_alive", return_value=True):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-            self.bg.assert_called_once()
-            # Execute the background coroutine for real: soft-stop the run,
-            # cancel the queue, report nothing (the run's own path reports).
-            coro = self.bg.call_args.args[0]
-            asyncio.run(coro)
-        self.assertTrue(run.stopped)
-        self.stop_proc.assert_awaited_once_with(12345, config.STOP_GRACE_SECONDS)
-
-    def test_disallowed_user_ignored(self):
-        cq = self._cq("stopcur:1", user_id=999)
-        with patch.object(commands, "get_run", return_value=None):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        cq.answer.assert_not_called()
-        self.bg.assert_not_called()
 
 
 class TestStopAndReport(unittest.TestCase):
@@ -623,56 +612,15 @@ class TestResultPathAfterStop(unittest.TestCase):
         self.assertTrue(calls["report"][0].startswith(prefix))
 
 
-class TestStopAskCallback(_CmdBase):
-    """The stop button on the working indicator (`stopask:<chat_key>`):
-    same flow as /stop — stop now, or ask on a non-empty queue."""
-
-    def test_stopask_empty_queue_stops_now(self):
-        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
-        cq = self._cq("stopask:1")
-        with patch.object(commands, "get_run", return_value=run):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        cq.answer.assert_awaited_once()
-        self.assertFalse(cq.answer.call_args.kwargs.get("show_alert", False))
-        self.bg.assert_called_once()
-        self.bg.call_args.args[0].close()
-        # The indicator message is edited into the confirmation.
-        self.assertEqual(cq.message.edit_text.await_count, 1)
-        self.assertIn(i18n.t("cmd.stop_confirm"),
-                      cq.message.edit_text.call_args.args[0])
-
-    def test_stopask_queue_present_asks_on_the_spot(self):
-        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
-        process._chat_run_tasks["1"] = [run.task, MagicMock()]  # one queued
-        cq = self._cq("stopask:1")
-        with patch.object(commands, "get_run", return_value=run):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        cq.answer.assert_awaited_once()
-        self.bg.assert_not_called()
-        self.assertIn(i18n.t("cmd.stop_ask"),
-                      cq.message.edit_text.call_args.args[0])
-        kb = cq.message.edit_text.call_args.kwargs.get("reply_markup")
-        self.assertIsNotNone(kb)
-        data = [b.callback_data for row in kb.inline_keyboard for b in row]
-        self.assertEqual(data, ["stopcur:1", "stopall:1"])
-
-    def test_stopask_stale_run_reported(self):
-        cq = self._cq("stopask:1")
-        with patch.object(commands, "get_run", return_value=None):
-            asyncio.run(commands.on_callback_query(SimpleNamespace(), cq))
-        self.assertTrue(cq.answer.call_args.kwargs.get("show_alert"))
-        self.assertEqual(cq.message.edit_text.await_count, 1)
-        self.bg.assert_not_called()
-
-
-class TestIndicatorStopButton(unittest.TestCase):
-    """The working indicator message carries the stop button."""
+class TestIndicatorHasNoButtons(unittest.TestCase):
+    """The working indicator carries NO inline button: Telegram strips inline
+    keyboards on user-account messages, so they would never render."""
 
     def setUp(self):
         _clear_registries()
         self.addCleanup(_clear_registries)
 
-    def test_working_indicator_carries_the_stop_button(self):
+    def test_working_indicator_has_no_inline_buttons(self):
         run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0)
         reply_mock = AsyncMock(return_value=SM(chat=SM(id=99), id=7))
 
@@ -692,14 +640,9 @@ class TestIndicatorStopButton(unittest.TestCase):
             asyncio.run(handlers._run_and_reply(
                 SM(delete_messages=AsyncMock()), msg, st, "hi", [],
                 cwd="/tmp", sandbox=False))
-        kb = None
+        self.assertTrue(reply_mock.call_args_list)
         for c in reply_mock.call_args_list:
-            if c.kwargs.get("reply_markup") is not None:
-                kb = c.kwargs["reply_markup"]
-        self.assertIsNotNone(kb)
-        self.assertEqual(kb.inline_keyboard[0][0].text, i18n.t("cmd.stop_button"))
-        data = [b.callback_data for row in kb.inline_keyboard for b in row]
-        self.assertEqual(data, ["stopask:99"])
+            self.assertIsNone(c.kwargs.get("reply_markup"))
 
 
 class TestClearAllBumpOrder(unittest.TestCase):

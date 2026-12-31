@@ -19,7 +19,6 @@ from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
 from .process import _active_tasks, acquire_single_instance
 from .handlers import on_all_message
-from .commands import on_callback_query
 
 
 def _restore_terminal() -> None:
@@ -365,8 +364,6 @@ async def main():
     # several agent processes in parallel; on a network failure that multiplies
     # hung processes and yields a mess of answers instead of a clear timeout.
     app.on_message(filters.all & ~filters.service)(on_all_message)
-    # Inline buttons of /stop (what to stop: the current run or the whole queue).
-    app.on_callback_query(on_callback_query)
 
     # run.sh already showed the config.env path (==> config.env). Here we print the
     # projects root and the sandbox directory in a row, so it's clear what's where.
