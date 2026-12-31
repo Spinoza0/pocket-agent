@@ -322,7 +322,19 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   chat's session; `_run_and_reply` writes `chat_sessions` back on completion
   ONLY if the generation is unchanged — a run in flight cannot revive a
   session the user just cleared (the bug it fixes: `/clear all` during a run,
-  the run finishing, the old session back in the store).
+  the run finishing, the old session back in the store). In `/clear all` the
+  bump happens BEFORE `prune_chat_sessions` — after the prune the deleted keys
+  are gone from `all_chat_session_keys()` and would miss their bump.
+- `/stop` refinements (0.27.1): `ChatRun` carries two flags —
+  `stop_requested` (/stop was pressed, any outcome) and `stopped` (the
+  process was alive and got interrupted). `_stop_and_report` probes
+  `process.proc_alive(pid)` first: a process that already exited leaves the
+  run unmarked, so `_run_and_reply`'s result path delivers the clean answer
+  (exit 0 + real text, not an error) instead of the stop report. `/stop`
+  during a model-retry backoff pause breaks the retry loop (checked at the
+  top of each attempt) — the stop report follows. A `/stop` landing before
+  the run is registered (indicator phase) cancels the pending task from
+  `_chat_run_tasks` instead of reporting "idle".
 - Stale-resume fix: `_run_and_reply` reads `st.chat_sessions` only AFTER
   `await lock.acquire()` — a message queued behind a running one continues the
   session the previous run just created, not the one that existed when both
