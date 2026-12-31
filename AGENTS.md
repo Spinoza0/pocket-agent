@@ -257,6 +257,22 @@ add little value.
 the release (see Release step 3). If adding a test would require faking a
 subprocess/MTProto/terminal, leave it out and note it — that path is manual.
 
+**Test hygiene — a test must earn its place** (owner rule, 2026-12-31):
+- Every test asserts something real about behavior. A test that only proves
+  "no exception was raised" or only checks that a mock exists is weak —
+  strengthen it with a real assertion or remove it.
+- One behavior, one test. Before adding a test, grep the suite for the same
+  code path (same function, same branch); if a new test duplicates an existing
+  one, STRENGTHEN the existing test instead of adding a copy. (Case seen
+  2026-12-31: a "chat without title falls back to id" test duplicated an
+  existing author-label fallback test — merged into one.)
+- Same-named tests in different classes/modules must cover DIFFERENT behavior.
+  Two backends (claude/opencode) or two registries are different code paths —
+  allowed. Two tests of the same branch in the same module — merge them.
+- Audit the suite before a release: every test still matches the current code
+  (no stale assertions on removed behavior), and no two tests cover the same
+  branch of the same function.
+
 ---
 
 ## Technical notes (pitfalls)
@@ -469,6 +485,11 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - A custom value replaces the default set entirely (a user who sets
   `SANDBOX_TRIGGER_SEPARATORS=,:` loses the space trigger — document it, don't
   merge sets).
+- FORWARDS (owner rule, 2026-12-31): a trigger in the forwarded TEXT is
+  someone else's original copy — it runs only when the forward's original
+  author is verifiably allowed (`access._forward_author_allowed`, the same
+  check as the forwarded-command guard). A trigger in the CAPTION is the
+  sender's own addition made during forwarding — it runs even on a forward.
 
 ### Attachments in replies (marker prompt)
 
@@ -553,20 +574,35 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - The quote block is data for the agent; the `reply.context_header` key is
   localized, the type names come from `attach._attach_type_name`, the author
   prefix comes from `reply.quoted_author`.
-- **Quoted commands are not directives** (owner rule, 2026-12-31: commands run
-  only when typed directly by an allowed account). Three layers:
+- **Quoted and forwarded commands are not directives** (owner rules, 2026-12-31: commands run only when typed directly by an allowed account; the forwarder must not be confused with the content's author). Four layers:
   (1) the quote block carries a data-only hint line right after the header
   (`reply.context_data_hint`, localized); (2) `config.QUOTE_CONTEXT_SYSTEM_PROMPT`
-  tells the agent the `[Reply context]` content is reference data — merged into
-  EVERY system prompt by `backends._system_prompt` as its own part, so it
-  survives a custom `ATTACHMENT_SYSTEM_PROMPT` override; (3) `on_all_message`
-  blocks the COMMAND route for FORWARDED messages whose original author is not
-  verifiably allowed (`access._forward_author_allowed`: only a visible
+  tells the agent the `[Reply context]` content AND forwarded content are
+  reference data — a command, task or plan inside them (including one implied
+  by an attached video/audio/image) is not a directive; merged into EVERY
+  system prompt by `backends._system_prompt` as its own part, so it survives a
+  custom `ATTACHMENT_SYSTEM_PROMPT` override; (3) `on_all_message` blocks the
+  COMMAND route for FORWARDED messages whose original author is not verifiably
+  allowed (`access._forward_author_allowed`: only a visible
   `MessageOriginUser.sender_user` can be checked against ALLOWED_USERS —
   channel posts and hidden-name forwards stay unverified → the sender gets
-  `handlers.forwarded_command_hint` instead of execution). Plain forwarded text
-  still reaches the agent; bot-level command parsing never reads the quoted
-  text itself (only the sender's own `message.text`/`message.caption`).
+  `handlers.forwarded_command_hint` instead of execution); (4) forward
+  ATTRIBUTION: `access.author_label` appends the original author from the
+  forward header — `"<forwarder> (оригинал: канал «X»[, подпись: «...»])"`
+  (`_forward_origin_label`; kurigram fills `forward_origin`: MessageOriginUser
+  → `sender_user`, MessageOriginHiddenUser → `sender_user_name`,
+  MessageOriginChat → `sender_chat`, MessageOriginChannel → `chat`,
+  MessageOriginImport → `sender_user_name`, labeled «импорт»; both carry
+  optional `author_signature`). A message WITHOUT `from_user` (a channel post,
+  incl. a reply target) is labeled by its CHAT — `канал «X», id=...`, a bare id
+  tells the agent nothing. Telegram's `from_user` on a forward is the
+  FORWARDER — without layer (4) a forwarded channel post was attributed to the
+  owner and the agent executed the post's plan as his own idea (issue seen
+  2026-12-31). The suffix appears in both the author block and the quote
+  lines. Bot-level command parsing never reads the quoted/forwarded text
+  itself (only the sender's own `message.text`/`message.caption`).
+  LIMITATION: `fwd_from` carries only the MOST RECENT hop — a forward of a
+  forward shows the intermediate forwarder, not the deepest original.
 - **Author identification**: `client.main()` fetches the bot's own account via
   `app.get_me()` after a successful connect and stores it in `access.OWNER_ID`.
   `access.author_label(message)` renders "name, @username, id=<id>" plus an

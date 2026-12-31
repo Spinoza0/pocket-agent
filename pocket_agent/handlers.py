@@ -235,9 +235,13 @@ async def on_all_message(client, message: Message):
     if _is_sandbox_message(text) or (has_attach and _is_sandbox_message(caption)):
         if not _is_allowed_user(user_id):
             return
-        # A forward keeps the original text, so a forwarded '@helpbot ...' copy
-        # would otherwise reach the sandbox as a fresh request. Skip it.
-        if _is_forward(message):
+        # A forwarded TEXT copy keeps someone else's original trigger — run it
+        # only when the original author is verifiably allowed (owner rule,
+        # same check as the forwarded-command guard below). A trigger in the
+        # CAPTION is the sender's own addition made during forwarding, so it
+        # runs even on a forward (owner rule, 2026-12-31).
+        if _is_forward(message) and _is_sandbox_message(text) \
+                and not _forward_author_allowed(message):
             return
         await on_sandbox(client, message)
         return

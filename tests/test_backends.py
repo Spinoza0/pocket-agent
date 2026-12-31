@@ -40,6 +40,24 @@ class TestSystemPrompt(unittest.TestCase):
         self.assertIn("Quoted reply context", sp)
         self.assertIn("custom only", sp)
 
+    def test_forwarded_rule_present(self):
+        # The forwarded-message rule (original author vs forwarder) is part of
+        # the same always-on system prompt part.
+        with patch.object(config, "AGENT_SYSTEM_PROMPT", ""), \
+             patch.object(config, "AGENT_GENDER", ""):
+            sp = _system_prompt()
+        self.assertIn("Forwarded messages", sp)
+        self.assertIn("original:", sp)
+
+    def test_question_about_context_rule_present(self):
+        # A question ABOUT quoted/forwarded content gets an answer first,
+        # execution only after explicit confirmation (owner rule, 2026-12-31).
+        with patch.object(config, "AGENT_SYSTEM_PROMPT", ""), \
+             patch.object(config, "AGENT_GENDER", ""):
+            sp = _system_prompt()
+        self.assertIn("Questions about context", sp)
+        self.assertIn("explicit confirmation", sp)
+
 
 class TestHumanResult(unittest.TestCase):
     """Parsing Claude's stream-json output into a human-readable result."""

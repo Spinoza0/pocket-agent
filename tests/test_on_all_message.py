@@ -5,7 +5,7 @@ import sys
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -74,11 +74,41 @@ class TestOnAllMessageRouting(unittest.TestCase):
         mocks["on_sandbox"].assert_not_called()
 
     def test_sandbox_forward_ignored(self):
-        # A forwarded copy keeps the original text ("@helpbot ...") — the sandbox
-        # must not treat it as a fresh request.
+        # A forwarded copy keeps someone else's original text ("@helpbot ...")
+        # — the sandbox must not treat it as a fresh request when the original
+        # author is not verifiably allowed.
         mocks = self._run(_msg(text="@helpbot hi", forward_origin=SimpleNamespace()),
                           sandbox_msg=True)
         mocks["on_sandbox"].assert_not_called()
+
+    def test_sandbox_forward_from_allowed_author_runs(self):
+        # A forwarded "@helpbot ..." whose ORIGINAL author is allowed runs —
+        # same rule as the forwarded-command guard (owner rule, 2026-12-31).
+        self._run(_msg(text="@helpbot повтори", forward_origin=SimpleNamespace()),
+                  sandbox_msg=True,
+                  _forward_author_allowed=Mock(return_value=True),
+                  routed=["on_sandbox"])
+
+    def test_sandbox_caption_trigger_on_forward_runs(self):
+        # The sender added "@helpbot ..." as the CAPTION of a forwarded post —
+        # the caption is their own addition, so the sandbox must run even
+        # though the message is a forward (owner rule, 2026-12-31).
+        msg = _msg(caption="@helpbot доделай", photo=SimpleNamespace(),
+                   forward_origin=SimpleNamespace(
+                       chat=SimpleNamespace(id=-100500, title="Лепра",
+                                            type="channel")))
+        with patch.object(handlers, "is_bot_message", return_value=False), \
+             patch.object(handlers, "_author", return_value=1), \
+             patch.object(handlers, "_allowed", return_value=True), \
+             patch.object(handlers, "_is_allowed_user", return_value=True), \
+             patch.object(handlers, "_is_sandbox_message",
+                          side_effect=lambda t: bool(t)
+                          and t.startswith("@helpbot")), \
+             patch.object(handlers, "on_sandbox", AsyncMock()) as sb, \
+             patch.object(handlers, "on_photo", AsyncMock()) as ph:
+            asyncio.run(handlers.on_all_message(None, msg))
+        sb.assert_called_once()
+        ph.assert_not_called()
 
     def test_regular_forward_still_routes_to_chat(self):
         # The sandbox skip must not leak into normal mode: a forwarded plain
