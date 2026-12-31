@@ -47,6 +47,7 @@
   "cmd.config_unknown": "❓ Unknown or non-editable setting '{setting}'. Editable: {allowed}",
   "cmd.config_invalid": "⚠️ Invalid value for '{setting}': {value}. Allowed: {allowed}",
   "cmd.config_invalid_sandbox": "⚠️ Invalid sandbox codeword '{value}'. It must not be empty, start with '/', or match a reserved bot command.",
+  "cmd.config_sandbox_denied": "⚠️ Settings changes are not available in the sandbox context — use /config in the main chat.",
   "handlers.sandbox_create_fail": "⚠️ Could not create the sandbox folder: {path}",
   "handlers.no_project": "No active project. Choose: /list or /new <name>",
   "handlers.busy": "Thinking...",

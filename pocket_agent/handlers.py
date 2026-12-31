@@ -442,6 +442,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             switch_notified = False
             was_on_alt = False
             for attempt in range(1, max_attempts + 1):
+                # /stop pressed during a retry pause (model unavailable): do
+                # not launch the next attempt — the run is reported stopped.
+                if run.stop_requested:
+                    break
                 # Alternate: attempt 1 — base, 2 — alt, 3 — base, ...
                 chosen = variants[(attempt - 1) % len(variants)]
                 is_alt = chosen is not None
@@ -495,7 +499,8 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # If we switched to the fallback set but it also failed (attempts
             # exhausted, model still unavailable) — tell the user explicitly,
             # otherwise it reads as a single failure of the base set.
-            if was_on_alt and switch_notified and _is_model_unavailable(result):
+            if (was_on_alt and switch_notified and not run.stop_requested
+                    and _is_model_unavailable(result)):
                 await _send_with_retry(message, i18n.t("handlers.alt_fail"))
             # A model/wrapper error (went down, returned is_error) — the text
             # goes to Telegram as-is so the user sees the reason, and the event
@@ -519,9 +524,15 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # several messages (by paragraph boundaries) so nothing is truncated.
             # The reply first, then remove "working": if deleting the indicator
             # hangs (MTProto-proxy failure) the reply still reaches.
-            # /stop was pressed for this run: report the stop instead of the
-            # raw agent text (a SIGINT'd run answers with noise, not an answer).
-            if run.stopped:
+            # /stop was pressed for this run. Two outcomes: the process was
+            # still alive and got interrupted (run.stopped) — report the stop
+            # instead of the agent's noise; or it had already finished cleanly
+            # right before /stop landed — deliver its answer normally.
+            _clean_answer = (run.stop_requested and not run.stopped
+                              and result.exit_code == 0
+                              and (result.text or "").strip()
+                              and not _is_run_error(result))
+            if run.stop_requested and not _clean_answer:
                 await _send_with_retry(
                     message,
                     i18n.t("cmd.stop_done",
@@ -531,7 +542,7 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                 # A markers-only answer has nothing to say — the files speak for
                 # themselves, so no text message (not even a bare "🤖 ") goes out.
                 await _send_split(message, text, cwd=str(project))
-            if not run.stopped:
+            if not run.stop_requested or _clean_answer:
                 await _send_result_attachments(client, message, attach_paths, project)
             await _cleanup_busy()
         except FileNotFoundError as e:
