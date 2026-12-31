@@ -20,7 +20,7 @@ import re
 import signal
 import time
 from pathlib import Path
-from typing import Optional
+from typing import Callable, Optional
 
 from . import config, i18n
 from .backends import AgentResult, build_command, handle_clear, parse_output
@@ -63,6 +63,8 @@ async def run_agent(
     image_paths: Optional[list[Path]] = None,
     proc_registry: Optional[set[int]] = None,
     command_args: Optional[str] = None,
+    on_spawn: Optional[Callable[[int], None]] = None,
+    on_event: Optional[Callable[[str], None]] = None,
 ) -> AgentResult:
     """Launch the agent with a prompt, return the result.
 
@@ -81,6 +83,11 @@ async def run_agent(
 
     command_args: overrides the argument set (model switch when unavailable).
     None — the base config.COMMAND_ARGS.
+
+    on_spawn: called with the process pid right after the launch (the live run
+    registry stores it so /stop can signal the process group).
+    on_event: called with each non-empty stdout line as it arrives (the live
+    status parsers extract tool names / session ids from it).
     """
     cwd = Path(cwd)
     if not cwd.exists():
@@ -121,6 +128,11 @@ async def run_agent(
     # its own, not every agent process on the system.
     if proc_registry is not None:
         proc_registry.add(proc.pid)
+    if on_spawn is not None:
+        try:
+            on_spawn(proc.pid)
+        except Exception:
+            pass
 
     out_lines: list[str] = []
     err_lines: list[str] = []
@@ -150,6 +162,15 @@ async def run_agent(
                 # Split by newlines; the last incomplete piece stays in buf.
                 *parts, buf = buf.split("\n")
                 target.extend(parts)
+                # Live-status feed: each complete stdout line goes to the
+                # caller's on_event (tool names / session ids for /watch, /status).
+                if name == "stdout" and on_event is not None:
+                    for ln in parts:
+                        if ln.strip():
+                            try:
+                                on_event(ln)
+                            except Exception:
+                                pass
         except asyncio.CancelledError:
             raise
         except Exception:

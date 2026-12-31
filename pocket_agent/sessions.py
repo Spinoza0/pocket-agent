@@ -161,6 +161,12 @@ class SessionStore:
         return {sid for st in self._users.values()
                 for sid in st.chat_sessions.values()}
 
+    def all_chat_session_keys(self) -> set[str]:
+        """Every chat key (chat_id / chat_id:context) across ALL users' state.
+        Used by /clear all to bump the per-chat run generations (revival
+        guard): a run in flight must not write a just-deleted session back."""
+        return {k for st in self._users.values() for k in st.chat_sessions}
+
     def prune_chat_sessions(self, deleted_sids: set[str]) -> int:
         """Drop chat_sessions entries whose session was deleted elsewhere
         (/clear all). Returns how many entries were removed; saves once."""

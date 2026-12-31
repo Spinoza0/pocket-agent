@@ -149,7 +149,8 @@ def _mask_cwd(text: str, cwd: str, show_name: bool = False) -> str:
     return text
 
 
-async def _reply(message: Message, text: str, cwd: str = "", show_name: bool = False):
+async def _reply(message: Message, text: str, cwd: str = "", show_name: bool = False,
+                  reply_markup=None):
     """Send a message with the bot's 🤖-prefix, the common shape of all replies."""
     # If no cwd is passed, mask the active working dir of the message being
     # handled (set via set_active_cwd) — so every send hides the real path.
@@ -157,7 +158,12 @@ async def _reply(message: Message, text: str, cwd: str = "", show_name: bool = F
         cwd = _active_cwd.get()
     if cwd:
         text = _mask_cwd(text, cwd, show_name)
-    sent = await message.reply_text(f"{_BOT_EMOJI} {text}")
+    # reply_markup is passed only when set — keeps the call shape of every
+    # existing caller (and its test doubles) untouched.
+    if reply_markup is not None:
+        sent = await message.reply_text(f"{_BOT_EMOJI} {text}", reply_markup=reply_markup)
+    else:
+        sent = await message.reply_text(f"{_BOT_EMOJI} {text}")
     register_sent(sent)
     return sent
 
