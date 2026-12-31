@@ -18,7 +18,7 @@ from . import config, i18n
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
 from .sessions import session_key, store
-from .access import _allowed, _author, _is_allowed_user, author_label
+from .access import _allowed, _author, _forward_author_allowed, _is_allowed_user, author_label
 from .process import (
     _active_tasks,
     _bot_proc_pids,
@@ -273,6 +273,13 @@ async def on_all_message(client, message: Message):
     # Unknown/undetected attachment type — tell "can't process it".
     if _has_any_attach(message):
         await _on_unknown_attach(client, message)
+        return
+    # A forwarded command was written by someone else — only commands typed
+    # directly by an allowed account may run (owner rule, 2026-12-31). Plain
+    # forwards still go to the agent as text; only the command route is blocked.
+    if text.startswith("/") and _is_forward(message) \
+            and not _forward_author_allowed(message):
+        await _reply(message, i18n.t("handlers.forwarded_command_hint"))
         return
     # /clear — not a bot command but a prompt for the agent (the agent handles it itself).
     # Therefore we send it to on_chat, not on_command.

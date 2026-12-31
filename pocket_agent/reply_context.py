@@ -150,5 +150,8 @@ async def collect_reply_context(message: Message, cwd: Path) -> ReplyContext:
         msg = getattr(msg, "reply_to_message", None)
 
     header = i18n.t("reply.context_header")
-    text_block = header + "\n" + "\n".join(parts) if parts else ""
+    # The quoted lines are other people's words: mark them as data, so the agent
+    # does not execute a command it finds inside a quote (owner rule, 2026-12-31).
+    hint = i18n.t("reply.context_data_hint")
+    text_block = header + "\n" + hint + "\n" + "\n".join(parts) if parts else ""
     return ReplyContext(text_block=text_block, image_paths=image_paths, has_reply=True)

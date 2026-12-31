@@ -553,6 +553,20 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
 - The quote block is data for the agent; the `reply.context_header` key is
   localized, the type names come from `attach._attach_type_name`, the author
   prefix comes from `reply.quoted_author`.
+- **Quoted commands are not directives** (owner rule, 2026-12-31: commands run
+  only when typed directly by an allowed account). Three layers:
+  (1) the quote block carries a data-only hint line right after the header
+  (`reply.context_data_hint`, localized); (2) `config.QUOTE_CONTEXT_SYSTEM_PROMPT`
+  tells the agent the `[Reply context]` content is reference data — merged into
+  EVERY system prompt by `backends._system_prompt` as its own part, so it
+  survives a custom `ATTACHMENT_SYSTEM_PROMPT` override; (3) `on_all_message`
+  blocks the COMMAND route for FORWARDED messages whose original author is not
+  verifiably allowed (`access._forward_author_allowed`: only a visible
+  `MessageOriginUser.sender_user` can be checked against ALLOWED_USERS —
+  channel posts and hidden-name forwards stay unverified → the sender gets
+  `handlers.forwarded_command_hint` instead of execution). Plain forwarded text
+  still reaches the agent; bot-level command parsing never reads the quoted
+  text itself (only the sender's own `message.text`/`message.caption`).
 - **Author identification**: `client.main()` fetches the bot's own account via
   `app.get_me()` after a successful connect and stores it in `access.OWNER_ID`.
   `access.author_label(message)` renders "name, @username, id=<id>" plus an
