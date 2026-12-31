@@ -309,11 +309,13 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   `backends.describe_event`, session id) right after taking the chat lock and
   removes it in its `finally`. Consumers: `/stop` — soft stop
   (`process.stop_run_process`: SIGINT → `STOP_GRACE_SECONDS` → SIGKILL of the
-  group; with a non-empty queue `commands.on_callback_query` asks first via
-  inline buttons, callback data `stopcur:<chat_key>` / `stopall:<chat_key>`,
-  access-checked against `ALLOWED_USERS`); the working-indicator message
-  carries a `stopask:<chat_key>` button running the same flow (queue check →
-  ask on the spot via `_safe_edit` markup, or stop now); `/watch` — a heartbeat editing ONE
+  group). The question of WHAT to stop is TEXT, not inline buttons: Telegram
+  strips inline keyboards on user-account messages (verified 2026-12-31 —
+  raw MTProto send with `ReplyInlineMarkup` comes back without it), so the
+  user re-sends `/stop current` (only the running call) or `/stop all`
+  (running call + the whole queue); a non-empty queue with no argument gets
+  the question text, a bad argument gets the full command list
+  (`cmd.stop_usage`). `/watch` — a heartbeat editing ONE
   chat message every `commands.WATCH_HEARTBEAT_SECONDS`, deleted when the run
   ends or turned off by a second `/watch`; `/status` — a live snapshot line.
   `/kill` stays global and hard (SIGKILL everything). `_chat_run_tasks`
