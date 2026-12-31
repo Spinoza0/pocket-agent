@@ -127,6 +127,22 @@ class TestCollectReplyContext(unittest.TestCase):
         self.assertTrue(lines[0].startswith("["))
         self.assertEqual(lines[1], i18n.t("reply.context_data_hint"))
 
+    def test_forward_attribution_in_quote(self):
+        # A quoted FORWARD must show the original author, not just the
+        # forwarder — otherwise the agent treats the post's plan as the
+        # forwarder's own idea (issue seen 2026-12-31).
+        quoted = _msg(text="план из поста", from_user=_user(username="ivan"), mid=2)
+        quoted.forward_origin = SimpleNamespace(
+            chat=SimpleNamespace(id=-100500, title="Лепра"))
+        msg = _msg(text="будем так делать?", reply_to=quoted, from_user=_user())
+        with TemporaryDirectory() as d:
+            rc = self._run(msg, Path(d))
+        from pocket_agent import i18n
+        # Both the forwarder and the original channel are visible.
+        self.assertIn("@ivan", rc.text_block)
+        self.assertIn("Лепра", rc.text_block)
+        self.assertIn(i18n.t("prompt.fwd_channel"), rc.text_block)
+
     def _run(self, message, cwd):
         with mock.patch("pocket_agent.reply_context._sniff_image_ext", return_value=".img"):
             # Use asyncio to run the async collector.
