@@ -7,23 +7,34 @@ from handlers (plain "/clear" stays an agent prompt).
 """
 
 import asyncio
+import time
 from pathlib import Path
 
-from pyrogram.types import Message
+from pyrogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from . import backends, config, i18n, log, sandbox
 from .runner import format_command_hint
 from .sessions import is_safe_project_name, session_key, store
-from .access import _author
-from .process import _active_tasks, _bot_proc_pids, kill_bot_procs
+from .access import _author, _is_allowed_user
+from .process import (
+    _active_tasks,
+    _bot_proc_pids,
+    _chat_run_tasks,
+    kill_bot_procs,
+    _start_bg,
+    get_run,
+    stop_run_process,
+    fmt_dur,
+    bump_run_gen,
+)
 from .attach import _delete_path, _dir_size, _fmt_bytes
-from .reply import _mask_cwd, _reply
+from .reply import _mask_cwd, _reply, _BOT_EMOJI
 
 # Reserved slash commands handled by on_command (lowercase, without the '/').
 # Used to validate that SANDBOX_COMMAND never shadows a bot command (see setup.py).
 RESERVED_COMMANDS = {
     "start", "help", "list", "switch", "new", "status", "config",
-    "kill", "clear", "clearattach", "attachsize",
+    "kill", "clear", "clearattach", "attachsize", "stop", "watch",
 }
 
 
@@ -87,6 +98,9 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         # The old session belongs to the previous project: forget this chat's
         # session so the next request starts a fresh one in the new project.
         st.chat_sessions.pop(session_key(message.chat.id, sandbox), None)
+        # Revival guard: a run in flight must not write the forgotten session
+        # back when it finishes (see process.bump_run_gen).
+        bump_run_gen(session_key(message.chat.id, sandbox))
         store.update(st)
         suffix = "f" if config.AGENT_GENDER == "female" else "m"
         await _reply(message, i18n.t(f"cmd.switched_{suffix}", name=name))
@@ -100,6 +114,8 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         proj.mkdir(parents=True, exist_ok=True)
         st.set_active(sandbox, str(proj), name)
         st.chat_sessions.pop(session_key(message.chat.id, sandbox), None)
+        # Revival guard: a run in flight must not write the forgotten session back.
+        bump_run_gen(session_key(message.chat.id, sandbox))
         store.update(st)
         await _reply(message, i18n.t("cmd.created", name=name))
 
@@ -117,6 +133,16 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         lines.append(
             i18n.t("cmd.status_tasks", tasks=len(_bot_proc_pids), active=len(_active_tasks))
         )
+        # Live snapshot of this chat's running agent call (if any): how long it
+        # has been going, what the agent is doing right now, its session id.
+        run = get_run(session_key(message.chat.id, sandbox))
+        if run is not None:
+            lines.append(i18n.t(
+                "cmd.status_run",
+                dur=fmt_dur(time.monotonic() - run.started_at),
+                event=run.last_event or i18n.t("cmd.watch_thinking"),
+                sid=run.session_id or "(new)",
+            ))
         lines.append(i18n.t("cmd.status_log_level", level=config.LOG_LEVEL))
         await _reply(message, "\n".join(lines), cwd=active, show_name=True)
 
@@ -165,8 +191,176 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         else:
             await _attach_size(message, active, root=str(root))
 
+    elif cmd == "/stop":
+        # Stop THIS chat's running agent call (the per-chat equivalent of ESC).
+        # No run — say so. A run plus a non-empty queue — ask WHAT to stop via
+        # inline buttons. A lone run — soft-stop it right away (background task,
+        # so the handler does not hold the single worker during the grace).
+        chat_key = session_key(message.chat.id, sandbox)
+        run = get_run(chat_key)
+        if run is None:
+            await _reply(message, i18n.t("cmd.stop_idle"))
+            return
+        queued = len(_chat_run_tasks.get(chat_key, [])) - 1
+        if queued > 0:
+            kb = InlineKeyboardMarkup([
+                [InlineKeyboardButton(i18n.t("cmd.stop_btn_current"),
+                                       callback_data=f"stopcur:{chat_key}")],
+                [InlineKeyboardButton(i18n.t("cmd.stop_btn_all"),
+                                       callback_data=f"stopall:{chat_key}")],
+            ])
+            await _reply(message, i18n.t("cmd.stop_ask"), reply_markup=kb)
+            return
+        await _reply(message, i18n.t("cmd.stop_confirm"))
+        _start_bg(_stop_and_report(chat_key, "current", message))
+
+    elif cmd == "/watch":
+        # Live progress of THIS chat's running call: a heartbeat message edited
+        # every minute. No run — say so. Already watching — turn it off.
+        chat_key = session_key(message.chat.id, sandbox)
+        run = get_run(chat_key)
+        if run is None:
+            await _reply(message, i18n.t("cmd.watch_idle"))
+            return
+        if run.watching:
+            run.watching = False
+            await _delete_watch_msg(run)
+            await _reply(message, i18n.t("cmd.watch_off"))
+            return
+        run.watching = True
+        run.watch_msg = await _reply(message, _watch_line(run))
+        run.watch_task = _start_bg(_watch_loop(run))
+
     else:
         return
+
+
+# Interval between /watch heartbeat edits (seconds). Not a config key on
+# purpose: the heartbeat is switched on and off per run by the /watch command.
+WATCH_HEARTBEAT_SECONDS = 60
+
+
+def _watch_fields(run) -> dict:
+    return {
+        "dur": fmt_dur(time.monotonic() - run.started_at),
+        "proj": run.project or i18n.t("cmd.name_not_selected"),
+        "event": run.last_event or i18n.t("cmd.watch_thinking"),
+        "sid": run.session_id or "(new)",
+    }
+
+
+def _watch_line(run) -> str:
+    return i18n.t("cmd.watch_line", **_watch_fields(run))
+
+
+async def _watch_loop(run):
+    """Edit the /watch heartbeat message every WATCH_HEARTBEAT_SECONDS until
+    the run finishes or watching is turned off. An edit failure (the message
+    was deleted in the chat) ends the watching silently."""
+    try:
+        while run.watching and run.watch_msg is not None:
+            await asyncio.sleep(WATCH_HEARTBEAT_SECONDS)
+            if not run.watching or run.watch_msg is None:
+                break
+            try:
+                await run.watch_msg.edit_text(f"{_BOT_EMOJI} {_watch_line(run)}")
+            except Exception:
+                run.watching = False
+                break
+    except asyncio.CancelledError:
+        pass
+
+
+async def _delete_watch_msg(run):
+    """Best-effort delete of the heartbeat message (run finished, /watch off)."""
+    if run.watch_msg is not None:
+        try:
+            await asyncio.wait_for(run.watch_msg.delete(), timeout=3)
+        except Exception:
+            pass
+        run.watch_msg = None
+
+
+async def _stop_and_report(chat_key: str, scope: str, origin_msg=None):
+    """Carry out /stop for a chat and report the outcome.
+
+    scope "current" — stop only the running call; "all" — the running call plus
+    every queued message of the chat. A run with a live process is stopped
+    softly (SIGINT -> STOP_GRACE_SECONDS -> SIGKILL); _run_and_reply then sends
+    the stop report itself. A run without a process yet is cancelled directly,
+    and the report is sent to origin_msg from here.
+    """
+    run = get_run(chat_key)
+    if run is None:
+        if origin_msg is not None:
+            await _reply(origin_msg, i18n.t("cmd.stop_stale"))
+        return
+    t0 = time.monotonic()
+    tasks = list(_chat_run_tasks.get(chat_key, []))
+    run.stopped = True
+    if run.pid is not None:
+        await stop_run_process(run.pid, config.STOP_GRACE_SECONDS)
+        if scope == "all":
+            for t in tasks:
+                if t is not run.task and not t.done():
+                    t.cancel()
+        # _run_and_reply reaches its result path and sends the stop report.
+        return
+    # No process yet — cancel the task(s); their CancelledError path cleans up.
+    for t in tasks:
+        if scope == "all" or t is run.task:
+            if not t.done():
+                t.cancel()
+    try:
+        await asyncio.wait_for(run.task, timeout=config.STOP_GRACE_SECONDS + 5)
+    except (asyncio.CancelledError, Exception):
+        pass
+    if origin_msg is not None:
+        await _reply(origin_msg,
+                      i18n.t("cmd.stop_done", secs=fmt_dur(time.monotonic() - t0)))
+
+
+async def on_callback_query(client, cq):
+    """Handle inline-button presses (currently: the /stop question of WHAT to
+    stop). Access-checked like regular messages; a stale query (the run already
+    finished) is reported instead of acted on; a live one launches the stop in
+    the background so the single-worker message handler is not held during the
+    grace period."""
+    user = getattr(cq, "from_user", None)
+    user_id = getattr(user, "id", 0) or 0
+    if not _is_allowed_user(user_id):
+        return
+    data = cq.data or ""
+    if not (data.startswith("stopcur:") or data.startswith("stopall:")):
+        await _safe_answer(cq)
+        return
+    scope = "all" if data.startswith("stopall:") else "current"
+    chat_key = data.split(":", 1)[1]
+    if get_run(chat_key) is None:
+        await _safe_answer(cq, i18n.t("cmd.stop_stale"), alert=True)
+        await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_stale"))
+        return
+    await _safe_answer(cq)
+    await _safe_edit(getattr(cq, "message", None), i18n.t("cmd.stop_confirm"))
+    _start_bg(_stop_and_report(chat_key, scope, getattr(cq, "message", None)))
+
+
+async def _safe_answer(cq, text: str = "", alert: bool = False):
+    try:
+        await cq.answer(text, show_alert=alert)
+    except Exception:
+        pass
+
+
+async def _safe_edit(msg, text: str):
+    """Replace the question message with a plain confirmation (buttons removed)."""
+    if msg is None:
+        return
+    try:
+        await msg.edit_text(f"{_BOT_EMOJI} {text}",
+                             reply_markup=InlineKeyboardMarkup([]))
+    except Exception:
+        pass
 
 
 async def _handle_config(message, parts: list[str]):
@@ -412,6 +606,11 @@ async def _clear_all(message, root: Path, user_id: int):
         errors += [f"{p.name}: {e}" for e in errs]
     if deleted:
         store.prune_chat_sessions(deleted)
+    # Revival guard: bump every chat's generation so a run in flight skips
+    # writing its (now deleted) session back when it finishes.
+    for k in store.all_chat_session_keys():
+        bump_run_gen(k)
+    bump_run_gen(session_key(message.chat.id, sandbox))
     dirs, count, size, names, att_errs = _delete_all_attachments(root, user_id)
     errors += att_errs
     if not deleted and not dirs:
