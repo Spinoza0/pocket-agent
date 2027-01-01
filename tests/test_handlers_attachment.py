@@ -118,76 +118,70 @@ class TestHandleAttachment(unittest.TestCase):
             asyncio.run(handlers._handle_attachment(None, _msg(), "photo", ".jpg"))
             self.reply.assert_called_once()
 
-    def test_download_failure_replies(self):
-        msg = _msg()
-        msg.download = AsyncMock(side_effect=Exception("net down"))
-        client = SimpleNamespace(delete_messages=AsyncMock())
-        # The busy indicator must resolve to a real message so the cleanup
-        # path is exercised.
-        self.reply.return_value = SimpleNamespace(chat=SimpleNamespace(id=99), id=7)
-        asyncio.run(handlers._handle_attachment(client, msg, "photo", ".jpg"))
-        # Two replies: the "working" indicator (sent before the download) and
-        # the download-failure message. The indicator is removed on failure.
-        self.assertEqual(self.reply.call_count, 2)
-        client.delete_messages.assert_awaited_once_with(99, 7)
-        self.assertEqual(
-            self.reply.call_args_list[-1].args[1],
-            i18n.t("handlers.download_fail", kind="photo", e="net down"),
-        )
-
     def test_caption_command_routes_to_on_command(self):
         msg = _msg(caption="/status")
         asyncio.run(handlers._handle_attachment(None, msg, "photo", ".jpg"))
         self.cmd.assert_called_once()
+        # The command runs immediately — no window, no indicator, no download.
+        self.reply.assert_not_called()
+        self.run_mock.assert_not_called()
 
-    def test_normal_caption_sends_to_claude(self):
+    def test_attachment_joins_buffer_not_a_run(self):
+        # The attachment now waits in the fixed window like any other message
+        # (owner spec extended 2027-01-01): the download and the run happen
+        # at flush time, not here.
+        handlers._chat_buffers.clear()
         msg = _msg(caption="describe this")
-        asyncio.run(handlers._handle_attachment(None, msg, "photo", ".jpg", sniff_ext=True))
-        self.run_mock.assert_called_once()
+        asyncio.run(handlers._handle_attachment(
+            None, msg, "фото", ".jpg", sniff_ext=True))
+        pkg = handlers._chat_buffers.get("99")
+        self.assertEqual(len(pkg), 1)
+        self.assertEqual(pkg[0][1], "describe this")
+        self.assertEqual(pkg[0][5], ("фото", ".jpg", True))
+        self.assertIs(pkg[0][2], self.store.get.return_value)
+        self.run_mock.assert_not_called()
 
-    def test_sniff_renames_to_real_ext(self):
-        msg = _msg(caption="x")
-        asyncio.run(handlers._handle_attachment(None, msg, "photo", ".img", sniff_ext=True))
-        # The downloaded path should have been renamed to the sniffed extension.
-        self.run_mock.assert_called_once()
+        # No caption — the block goes with an EMPTY prompt (the agent sees
+        # the @file itself); the attachment spec rides along the same way.
+        handlers._chat_buffers.clear()
+        asyncio.run(handlers._handle_attachment(None, _msg(), "фото", ".jpg"))
+        self.assertEqual(handlers._chat_buffers.get("99")[0][1], "")
+        self.assertEqual(handlers._chat_buffers.get("99")[0][5],
+                         ("фото", ".jpg", False))
 
 
-class TestHandleAttachmentBusyIndicator(unittest.TestCase):
-    """The "working" indicator is sent BEFORE the attachment download and is
-    removed on every failure path; on success it is handed to _run_and_reply
-    (which must not send a second one)."""
+class TestFlushAttachment(unittest.TestCase):
+    """The buffered-package flush sends the "working" indicator BEFORE the
+    downloads and hands it to the run; every pre-launch failure path removes
+    the indicator and drops the depth bump."""
 
     def setUp(self):
-        self._author = patch.object(handlers, "_author", return_value=1)
-        self._author.start()
-        self.addCleanup(self._author.stop)
-        self._store = patch.object(handlers, "store")
-        self.store = self._store.start()
-        self.store.get.return_value = _st()
-        self.addCleanup(self._store.stop)
-        self._reply = patch.object(handlers, "_reply", AsyncMock(return_value=None))
-        self.reply = self._reply.start()
-        self.addCleanup(self._reply.stop)
-        self._sniff = patch.object(handlers, "_sniff_image_ext", return_value=".png")
-        self._sniff.start()
-        self.addCleanup(self._sniff.stop)
-        self._bg = patch.object(handlers, "_start_bg", lambda coro: coro)
-        self._bg.start()
-        self.addCleanup(self._bg.stop)
-        self._run = patch.object(handlers, "_run_and_reply", AsyncMock(return_value=None))
-        self.run_mock = self._run.start()
-        self.addCleanup(self._run.stop)
-        self._cmd = patch.object(handlers, "on_command", AsyncMock(return_value=None))
-        self.cmd = self._cmd.start()
-        self.addCleanup(self._cmd.stop)
-        # The indicator resolves to a real message so the cleanup path is
-        # exercised (a None return would skip it).
-        self.busy_msg = SimpleNamespace(chat=SimpleNamespace(id=99), id=7)
-        self._busy = patch.object(handlers, "_send_busy_indicator",
-                                   AsyncMock(return_value=self.busy_msg))
-        self.busy_mock = self._busy.start()
-        self.addCleanup(self._busy.stop)
+        handlers._chat_buffers.clear()
+        handlers._chat_run_depth.clear()
+        handlers._chat_locks.clear()
         self.client = SimpleNamespace(delete_messages=AsyncMock())
+        self.busy_msg = SimpleNamespace(chat=SimpleNamespace(id=99), id=7)
+        self.st = MagicMock()
+        self.st.get_active_root.return_value = "/tmp/proj"
+
+    def _package(self, text="", sniff_ext=False):
+        msg = SimpleNamespace(id=1, chat=SimpleNamespace(id=99))
+        return [(msg, text, self.st, "/tmp/proj", False,
+                 ("фото", ".jpg", sniff_ext))]
+
+    def _flush(self, package, download=None):
+        dl = download if download is not None else AsyncMock(return_value=None)
+        handlers._chat_buffers["99"] = package
+        with patch.object(handlers, "_send_busy_indicator",
+                          AsyncMock(return_value=self.busy_msg)) as busy_mock, \
+             patch.object(handlers, "download_media_with_retry", dl), \
+             patch.object(handlers, "_sniff_image_ext",
+                          MagicMock(return_value=".png")), \
+             patch.object(handlers, "_run_and_reply", AsyncMock()) as run_mock, \
+             patch.object(handlers, "_start_bg", lambda coro: coro), \
+             patch.object(handlers, "_reply", AsyncMock()) as reply_mock:
+            asyncio.run(handlers._flush_chat_buffer(self.client, "99", False))
+        return busy_mock, run_mock, reply_mock
 
     def test_indicator_sent_before_download(self):
         order = []
@@ -200,41 +194,59 @@ class TestHandleAttachmentBusyIndicator(unittest.TestCase):
             order.append("busy")
             return self.busy_msg
 
-        with patch.object(handlers, "download_media_with_retry", _dl), \
-             patch.object(handlers, "_send_busy_indicator", _busy):
-            asyncio.run(handlers._handle_attachment(
-                self.client, _msg(caption="x"), "photo", ".jpg"))
+        handlers._chat_buffers["99"] = self._package("x")
+        with patch.object(handlers, "_send_busy_indicator", _busy), \
+             patch.object(handlers, "download_media_with_retry", _dl), \
+             patch.object(handlers, "_sniff_image_ext",
+                          MagicMock(return_value=".png")), \
+             patch.object(handlers, "_run_and_reply", AsyncMock()), \
+             patch.object(handlers, "_start_bg", lambda coro: coro), \
+             patch.object(handlers, "_reply", AsyncMock()):
+            asyncio.run(handlers._flush_chat_buffer(self.client, "99", False))
         self.assertEqual(order, ["busy", "download"])
 
-    def test_success_hands_the_indicator_to_run_and_reply(self):
+    def test_success_hands_the_indicator_to_run(self):
+        busy_mock, run_mock, reply_mock = self._flush(self._package("x"))
+        run_mock.assert_called_once()
+        self.assertIs(run_mock.call_args.kwargs["busy"], self.busy_msg)
+        # The run owns the indicator now — the flush must not delete it.
+        self.client.delete_messages.assert_not_awaited()
+        self.assertEqual(busy_mock.call_count, 1)
+
+    def test_download_failure_reports_and_cleans_up(self):
+        _busy, run_mock, reply_mock = self._flush(
+            self._package(""), download=AsyncMock(return_value="ERR"))
+        run_mock.assert_not_called()
+        self.client.delete_messages.assert_awaited_once_with(99, 7)
+        self.assertNotIn("99", handlers._chat_run_depth)
+        self.assertTrue(any("ERR" in (c.args[1] or "")
+                            for c in reply_mock.call_args_list))
+
+    def test_download_exception_cleans_up(self):
+        with self.assertRaises(RuntimeError):
+            self._flush(self._package("x"),
+                        download=AsyncMock(side_effect=RuntimeError("net down")))
+        self.client.delete_messages.assert_awaited_once_with(99, 7)
+        self.assertNotIn("99", handlers._chat_run_depth)
+
+    def test_sniff_renames_to_real_ext(self):
+        # The real content-based sniff must rename the downloaded file, so
+        # the agent sees the right type via @path.
         async def _dl(client, message, path):
+            Path(path).write_bytes(b"\x89PNG\r\n\x1a\n")
             return None
 
-        with patch.object(handlers, "download_media_with_retry", _dl):
-            asyncio.run(handlers._handle_attachment(
-                self.client, _msg(caption="x"), "photo", ".jpg"))
-        self.run_mock.assert_called_once()
-        self.assertIs(self.run_mock.call_args.kwargs["busy"], self.busy_msg)
-        # The run owns the indicator now — _handle_attachment must not delete it.
-        self.client.delete_messages.assert_not_awaited()
-
-    def test_download_exception_removes_indicator(self):
-        async def _dl(client, message, path):
-            raise RuntimeError("net down")
-
-        with patch.object(handlers, "download_media_with_retry", _dl):
-            with self.assertRaises(RuntimeError):
-                asyncio.run(handlers._handle_attachment(
-                    self.client, _msg(caption="x"), "photo", ".jpg"))
-        self.client.delete_messages.assert_awaited_once_with(99, 7)
-        self.run_mock.assert_not_called()
-
-    def test_caption_command_removes_indicator(self):
-        asyncio.run(handlers._handle_attachment(
-            self.client, _msg(caption="/status"), "photo", ".jpg"))
-        self.client.delete_messages.assert_awaited_once_with(99, 7)
-        self.cmd.assert_called_once()
-        self.run_mock.assert_not_called()
+        handlers._chat_buffers["99"] = self._package("x", sniff_ext=True)
+        with patch.object(handlers, "_send_busy_indicator",
+                          AsyncMock(return_value=self.busy_msg)), \
+             patch.object(handlers, "download_media_with_retry", _dl), \
+             patch.object(handlers, "_run_and_reply", AsyncMock()) as run_mock, \
+             patch.object(handlers, "_start_bg", lambda coro: coro), \
+             patch.object(handlers, "_reply", AsyncMock()):
+            asyncio.run(handlers._flush_chat_buffer(self.client, "99", False))
+        # image_paths is the 5th positional arg of _run_and_reply.
+        path = Path(run_mock.call_args.args[4][0])
+        self.assertEqual(path.suffix, ".png")
 
 
 class TestBusyIndicatorOrder(unittest.TestCase):

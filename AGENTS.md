@@ -318,9 +318,9 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   one chat before the first run finishes used to resume-merge into the same
   session — one answer for both questions, the first left unanswered (issue
   seen 2026-12-30). The second run now waits; different chats stay parallel.
-- Fixed-window message buffering (0.30.0, owner spec): plain-text messages
-  (`on_chat` route, regular and sandbox alike) wait in a per-chat package
-  (`handlers._chat_buffers`) for a FIXED window of
+- Fixed-window message buffering (0.30.0, owner spec; attachments added in
+  0.31.0): ALL messages — text and attachments alike — wait in a per-chat
+  package (`handlers._chat_buffers`) for a FIXED window of
   `handlers.MESSAGE_BUFFER_WINDOW_SECONDS` (1.5 s, hard-coded like
   `reply_context.MAX_QUOTE_DEPTH` — a guard, not a config value) counted from
   the FIRST message; later messages join the package but never extend the
@@ -330,11 +330,23 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   through unchanged) — and gets ONE agent run with ONE indicator. Reason:
   sequential runs could invert arrival order (issue 01.01.2027 03:08:41: a
   forward was answered before the question referencing it, against the
-  forward's own session). The flush task is registered in
-  `process._chat_run_tasks`, so `/stop`'s pre-launch path cancels a package
-  that has not launched yet (`_flush_chat_buffer` drops the buffer on
-  `CancelledError`). Attachments are NOT buffered (each keeps its own
-  pre-download indicator); the depth counter below keeps their queue honest.
+  forward's own session). Attachments join the same window (owner spec
+  extended 2027-01-01 after the 12:15 MSK sticker+question incident: a
+  forwarded sticker bypassed the window, answered in its own run, and the
+  question sent together with it landed in a second run behind the chat lock
+  — "⏳ В очереди" instead of one merged answer). `_handle_attachment`
+  resolves the project, checks a caption-command (a `/...` caption runs
+  immediately via `on_command`, nothing is downloaded), then buffers with an
+  `(kind, ext, sniff_ext)` spec. The flush downloads each attachment AFTER
+  the package indicator is out (`_download_package`, files into the project's
+  `.pocket_agent_attach`), ties every file to its message block with a
+  `📎 <kind>: @<path>` ref line, and runs ONE agent with all files. A failed
+  download is reported per file and does not kill the package — the run
+  proceeds with whatever survived (text included); when nothing survived and
+  no text arrived, the errors go out and no run happens. The flush task is
+  registered in `process._chat_run_tasks`, so `/stop`'s pre-launch path
+  cancels a package that has not launched yet (`_flush_chat_buffer` drops the
+  buffer on `CancelledError`).
 - Honest queue indicator (0.30.0): the indicator text is chosen from a
   per-chat ACTIVE-RUN COUNTER (`handlers._chat_run_depth`), not from
   `lock.locked()` — the old check ran an instant BEFORE `lock.acquire()`, so
@@ -342,10 +354,12 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   (issue 01.01.2027 03:08:41). `_depth_bump` is synchronous and happens
   BEFORE the indicator send (no await between bump and read — no race);
   `_depth_drop` runs on every exit path (`_run_and_reply`'s `finally`, plus
-  each failure path of `_handle_attachment` that returns before the run).
+  `_flush_chat_buffer`'s `finally` on any pre-launch failure — download
+  error, cancelled task).
   depth > 1 → `handlers.queued` ("⏳ В очереди"), depth 1 →
-  `handlers.busy`. The pre-sent attachment indicator is bumped in
-  `_handle_attachment` and dropped by the run's `finally`.
+  `handlers.busy`. The pre-sent package indicator is bumped in
+  `_flush_chat_buffer` (before its downloads) and dropped by the run's
+  `finally`.
 - Per-chat live-run registry (`process._chat_runs`, key = `session_key`):
   `handlers._run_and_reply` registers a `ChatRun` (task, start time, pid via
   `run_agent`'s `on_spawn`, last tool event via `on_event` +
@@ -610,10 +624,11 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   attachments into the working dir's `.pocket_agent_attach` (merged into
   `image_paths`), so the agent sees both the question and what it refers to.
   The "working" indicator is sent BEFORE `collect_reply_context` runs (and
-  `_handle_attachment` sends it before its own download, handing the message to
-  `_run_and_reply` via the `busy` parameter) — a large quoted file used to
+  the buffered-package flush `_flush_chat_buffer` sends it before its own
+  downloads, handing the indicator to `_run_and_reply` via the `busy`
+  parameter) — a large quoted file used to
   leave the user without feedback for minutes. Indicator cleanup is guaranteed:
-  every failure path in `_run_and_reply` and `_handle_attachment` calls it, and
+  every failure path in `_run_and_reply` and `_flush_chat_buffer` calls it, and
   a `finally` block in `_run_and_reply` is the safety net (a no-op once
   cleaned — `busy_done` flag).
 - **Anti-loop**: `on_all_message` ignores only messages the bot itself has sent,

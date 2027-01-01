@@ -86,3 +86,5 @@ temp/
 
 # The example config is NOT ignored (it's in git):
 # config.env.example — a public template without secrets.
+# Runtime attachments downloaded for agent runs
+.pocket_agent_attach/
