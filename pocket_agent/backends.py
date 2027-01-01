@@ -44,13 +44,16 @@ def _gender_prompt(gender: str) -> str:
 
 def _system_prompt() -> str:
     """The system parts merged into one string (user prompt + attachment rule +
-    quote-context rule + gender hint). The claude backend sends them via a single
-    --append-system-prompt (the CLI keeps only the LAST such flag and drops the
-    earlier ones), the opencode backend has no system-prompt flag at all and
-    prepends them to the user prompt instead."""
+    long-task rule + quote-context rule + gender hint). The claude backend sends
+    them via a single --append-system-prompt (the CLI keeps only the LAST such
+    flag and drops the earlier ones), the opencode backend has no system-prompt
+    flag at all and prepends them to the user prompt instead."""
     parts = [
         config.AGENT_SYSTEM_PROMPT,
         config.ATTACHMENT_SYSTEM_PROMPT,
+        # The long-task rule is only meaningful while the idle timeout exists —
+        # with AGENT_TIMEOUT_SECONDS=0 nothing is killed for silence.
+        config.LONG_TASK_SYSTEM_PROMPT if config.AGENT_TIMEOUT_SECONDS > 0 else "",
         config.QUOTE_CONTEXT_SYSTEM_PROMPT,
         _gender_prompt(config.AGENT_GENDER) if config.AGENT_GENDER else "",
     ]

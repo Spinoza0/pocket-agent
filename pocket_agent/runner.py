@@ -14,10 +14,12 @@ via AGENT_COMMAND and COMMAND_ARGS.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import os
 import re
 import signal
+import sqlite3
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -54,6 +56,99 @@ def _pick_wait(now, run_start, last_activity, idle_limit, cap_limit):
     if not waits:
         return (0.0, None)
     return (min(waits), None)
+
+
+def _capture_session_id(line: str) -> Optional[str]:
+    """Session id carried by one stream line, or None.
+
+    Shapes seen in the wild: opencode `--format json` puts "sessionID" on every
+    event; claude stream-json puts "session_id" on the system/init event. A
+    resumed run may not re-announce it — resume_session_id covers that case.
+    """
+    try:
+        event = json.loads(line)
+    except (json.JSONDecodeError, TypeError):
+        return None
+    if not isinstance(event, dict):
+        return None
+    for key in ("sessionID", "session_id"):
+        value = event.get(key)
+        if value:
+            return str(value)
+    return None
+
+
+def _latest_tool_state(session_id: str) -> Optional[dict]:
+    """The opencode database's latest tool part of the session, parsed, or None.
+
+    The agent stream only reports a tool when it FINISHES, so the DB is the
+    only truth about "is a tool running right now". Read-only and fail-safe:
+    a missing/locked/corrupt DB must never break the run — the caller then
+    falls back to the plain idle kill.
+    """
+    try:
+        with sqlite3.connect(f"file:{config.OPENCODE_DB}?mode=ro", timeout=2) as db:
+            row = db.execute(
+                "SELECT data FROM session_part "
+                "WHERE session_id = ? AND type = 'tool' "
+                "ORDER BY ordinal DESC LIMIT 1",
+                (session_id,),
+            ).fetchone()
+        if not row:
+            return None
+        parsed = json.loads(row[0])
+        return parsed if isinstance(parsed, dict) else None
+    except Exception:
+        return None
+
+
+def _tool_grace_seconds(
+        state: Optional[dict], now_ms: float, limit_seconds: int) -> Optional[float]:
+    """Remaining grace (sec) while the tool part is genuinely still working.
+
+    Pure logic, unit-tested. None = no exemption (idle kills). A "running"
+    part older than limit_seconds also gets None — a stale status (server
+    crashed mid-tool, or a turn that ended without updating the part) must
+    not exempt a truly hung run forever.
+    """
+    if not state or limit_seconds <= 0:
+        return None
+    tool_state = state.get("state")
+    if not isinstance(tool_state, dict) or tool_state.get("status") != "running":
+        return None
+    time_info = state.get("time")
+    created = time_info.get("created") if isinstance(time_info, dict) else None
+    if not isinstance(created, (int, float)):
+        return None
+    remaining = limit_seconds - (now_ms - created) / 1000.0
+    return remaining if remaining > 0 else None
+
+
+async def _interrupt_server_session(session_id: Optional[str]) -> None:
+    """Best-effort stop of the server-side agent turn.
+
+    Killing the bot's subprocess does NOT stop the opencode server session:
+    it keeps working, and its shell children (children of the pty daemon, not
+    of the bot's process group) outlive the run — observed 2027-01-01: the
+    chat session kept running and respawning tools for ~13 minutes after the
+    bot killed the client. `opencode api session.interrupt` aborts the turn
+    and kills the running tool's process (verified). Failures are swallowed:
+    the run is already killed, this is only cleanup.
+    """
+    if config.AGENT_BACKEND != "opencode" or not session_id:
+        return
+    logger.info("Interrupting the server session %s (the run is being stopped)",
+                session_id)
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "opencode", "api", "session.interrupt",
+            "--param", f"sessionID={session_id}",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await asyncio.wait_for(proc.wait(), timeout=20)
+    except Exception:
+        pass
 
 
 async def run_agent(
@@ -138,6 +233,9 @@ async def run_agent(
     err_lines: list[str] = []
     # Monotonic time of the last output chunk, for the idle timeout.
     last_activity = time.monotonic()
+    # Session id seen in the stream — needed to interrupt the server session
+    # when the run is stopped (the bot's process-group kill does not stop it).
+    live_session_id: Optional[str] = None
 
     async def _read(name, stream):
         """Read the stream in CHUNKS, not line by line.
@@ -150,6 +248,7 @@ async def run_agent(
         chunks and split into lines manually.
         """
         nonlocal last_activity
+        nonlocal live_session_id
         buf = ""  # the tail of an incomplete line between chunks
         target = out_lines if name == "stdout" else err_lines
         try:
@@ -162,11 +261,17 @@ async def run_agent(
                 # Split by newlines; the last incomplete piece stays in buf.
                 *parts, buf = buf.split("\n")
                 target.extend(parts)
-                # Live-status feed: each complete stdout line goes to the
-                # caller's on_event (tool names / session ids for /watch, /status).
-                if name == "stdout" and on_event is not None:
+                # Live-status feed + session-id capture: each complete stdout
+                # line goes to the caller's on_event (tool names / session ids
+                # for /watch, /status); the first line carrying a session id
+                # is remembered for the timeout paths.
+                if name == "stdout":
                     for ln in parts:
-                        if ln.strip():
+                        if not ln.strip():
+                            continue
+                        if live_session_id is None:
+                            live_session_id = _capture_session_id(ln)
+                        if on_event is not None:
                             try:
                                 on_event(ln)
                             except Exception:
@@ -215,6 +320,28 @@ async def run_agent(
                 wait_s, fired = _pick_wait(
                     time.monotonic(), run_start, last_activity, idle_limit, cap_limit)
                 if fired == "idle":
+                    # Before killing: the stream reports a tool only when it
+                    # finishes, so ONE long blocking tool looks exactly like a
+                    # hang. Ask the opencode DB — if the session's latest tool
+                    # is genuinely still running, wait out the remaining grace
+                    # and re-evaluate; a tool outliving the limit (or a stale
+                    # "running" status) falls through to the kill below.
+                    state = (_latest_tool_state(live_session_id or resume_session_id)
+                             if config.AGENT_BACKEND == "opencode" else None)
+                    grace = _tool_grace_seconds(
+                        state, time.time() * 1000.0, config.TOOL_RUN_LIMIT_SECONDS)
+                    if grace is not None:
+                        logger.info(
+                            "Idle limit reached in %s but the session's tool "
+                            "is still running — waiting %ss more", run_cwd, grace)
+                        try:
+                            await asyncio.wait_for(proc.wait(), timeout=grace)
+                            break  # the process finished during the grace
+                        except asyncio.TimeoutError:
+                            # Grace expired (or output arrived and the idle
+                            # clock moved) — re-evaluate from the top; a tool
+                            # now older than the limit gets no second grace.
+                            continue
                     raise asyncio.TimeoutError
                 if fired == "cap":
                     raise _RunCapExceeded()
@@ -233,6 +360,9 @@ async def run_agent(
         await proc.wait()
         # Drain the streams so the proxy diagnostics end up in stderr
         await asyncio.gather(*tasks, return_exceptions=True)
+        # The server-side turn is still alive — stop it too, or it keeps
+        # working (and spawning shell children) after the client is dead.
+        await _interrupt_server_session(live_session_id or resume_session_id)
         tail = _tail_stderr(err_lines, proc_pid=proc.pid, limit=8)
         res = AgentResult()
         logger.warning("Agent run exceeded the wall-clock cap (%ss) in %s",
@@ -248,6 +378,10 @@ async def run_agent(
         await proc.wait()
         # Drain the streams so the proxy diagnostics end up in stderr
         await asyncio.gather(*tasks, return_exceptions=True)
+        # The server-side turn is still alive (killing the client does not
+        # stop it — observed 2027-01-01) — interrupt it so the running tool
+        # and any follow-up work die with the run.
+        await _interrupt_server_session(live_session_id or resume_session_id)
         tail = _tail_stderr(err_lines, proc_pid=proc.pid, limit=8)
         res = AgentResult()
         logger.warning("Agent launch timed out in %s", run_cwd)
@@ -263,6 +397,13 @@ async def run_agent(
         _kill_group()
         await proc.wait()
         await asyncio.gather(*tasks, return_exceptions=True)
+        # Same reasoning as the timeout paths: the server turn must stop too.
+        # BaseException — a second cancellation during the interrupt must not
+        # swallow the original CancelledError being re-raised below.
+        try:
+            await _interrupt_server_session(live_session_id or resume_session_id)
+        except BaseException:
+            pass
         raise
     finally:
         # Remove the pid from the "launched by this bot" registry — process done/killed.
