@@ -234,10 +234,14 @@ class TestOpencodeBuildCommand(unittest.TestCase):
         self.assertNotIn("--session", cmd)
 
     def test_files_passed_via_file_flag(self):
+        # Only images ride --file; audio goes to the prompt note instead
+        # (the model takes text and images only — see the attachment rule in
+        # backends.py).
         cmd = build_command("look", Path("/tmp"), image_paths=[Path("a.png"), Path("b.mp3")])
-        self.assertEqual(cmd.count("--file"), 2)
+        self.assertEqual(cmd.count("--file"), 1)
         idx = cmd.index("--file")
         self.assertEqual(cmd[idx + 1], "a.png")
+        self.assertIn("b.mp3", cmd[-1])
 
     def test_empty_prompt_with_files_has_no_positional(self):
         # An empty message is allowed when files are attached — no extra argv.
@@ -291,7 +295,7 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
         return p
 
     def test_oversized_file_not_passed_via_file_flag(self):
-        big = self._file("big.mp4", 11 * 1024 * 1024)
+        big = self._file("big.jpg", 11 * 1024 * 1024)
         cmd = build_command("look", Path("/tmp"), image_paths=[big])
         self.assertNotIn("--file", cmd)
         # The file is named in the prompt with its size and a read-it hint.
@@ -308,7 +312,7 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
 
     def test_exactly_10mib_is_still_passed(self):
         # opencode rejects only files LARGER than 10 MiB — the boundary passes.
-        edge = self._file("edge.bin", 10 * 1024 * 1024)
+        edge = self._file("edge.jpg", 10 * 1024 * 1024)
         cmd = build_command("x", Path("/tmp"), image_paths=[edge])
         self.assertIn("--file", cmd)
 
@@ -327,14 +331,178 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
         cmd = build_command("", Path("/tmp"), image_paths=[big])
         self.assertNotIn("--file", cmd)
         self.assertIn(str(big), cmd[-1])
+        # A video is excluded by TYPE (not only by size) — the note carries the
+        # processing hint, not just the path.
+        self.assertIn("video", cmd[-1].lower())
 
     def test_missing_file_still_passed_via_file_flag(self):
         # stat fails (no such file) — keep the old behavior: pass --file and
         # let opencode complain about the file itself.
-        ghost = Path(self._tmp.name) / "ghost.bin"
+        ghost = Path(self._tmp.name) / "ghost.jpg"
         cmd = build_command("x", Path("/tmp"), image_paths=[ghost])
         self.assertEqual(cmd.count("--file"), 1)
         self.assertEqual(cmd[cmd.index("--file") + 1], str(ghost))
+
+
+class TestOpencodeAttachmentCategories(unittest.TestCase):
+    """Only images go as `--file`. The model takes text and images only; for
+    every other attachment type opencode either injects an ERROR into the
+    agent context (`ERROR: Cannot read <f> (this model does not support X
+    input). Inform the user.` — verified 2027-01-01 for video/audio/pdf, the
+    model config declares capabilities.input = ["text","image"]) or silently
+    drops the file (zip: the agent saw no attachment at all). Those files must
+    be excluded from --file and named in the prompt with a processing hint."""
+
+    def setUp(self):
+        self._patches = [
+            patch.object(config, "AGENT_BACKEND", "opencode"),
+            patch.object(config, "AGENT_COMMAND", "opencode"),
+            patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
+            patch.object(config, "AGENT_GENDER", ""),
+        ]
+        for p in self._patches:
+            p.start()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+
+    def _file(self, name: str) -> Path:
+        p = Path(self._tmp.name) / name
+        p.touch()
+        return p
+
+    def test_video_not_passed_as_file(self):
+        v = self._file("clip.mp4")
+        cmd = build_command("look", Path("/tmp"), image_paths=[v])
+        self.assertNotIn("--file", cmd)
+        text = cmd[-1]
+        self.assertIn(str(v), text)
+        self.assertIn("video", text.lower())
+        self.assertIn("ffmpeg", text)
+
+    def test_every_video_extension_excluded(self):
+        for ext in (".mov", ".mkv", ".webm", ".avi", ".3gp", ".m4v"):
+            v = self._file(f"v{ext}")
+            cmd = build_command("look", Path("/tmp"), image_paths=[v])
+            self.assertNotIn("--file", cmd, f"{ext} leaked into --file")
+            self.assertIn(str(v), cmd[-1])
+
+    def test_audio_not_passed_as_file(self):
+        a = self._file("voice.ogg")
+        cmd = build_command("look", Path("/tmp"), image_paths=[a])
+        self.assertNotIn("--file", cmd)
+        text = cmd[-1]
+        self.assertIn(str(a), text)
+        self.assertIn("audio", text.lower())
+        self.assertIn("STT", text)
+
+    def test_every_audio_extension_noted(self):
+        for ext in (".opus", ".mp3", ".wav", ".m4a", ".flac", ".aac"):
+            a = self._file(f"a{ext}")
+            cmd = build_command("look", Path("/tmp"), image_paths=[a])
+            self.assertNotIn("--file", cmd, f"{ext} leaked into --file")
+            self.assertIn(str(a), cmd[-1])
+
+    def test_every_image_extension_passed_case_insensitive(self):
+        # jpg/jpeg are the SAME format under two extensions (owner rule);
+        # matching must be extension- and case-insensitive.
+        for name in ("a.jpg", "b.jpeg", "C.PNG", "d.webp", "e.gif", "f.bmp", "g.JPG"):
+            p = self._file(name)
+            cmd = build_command("look", Path("/tmp"), image_paths=[p])
+            self.assertEqual(cmd.count("--file"), 1, f"{name} did not get --file")
+            self.assertEqual(cmd[cmd.index("--file") + 1], str(p))
+
+    def test_mixed_categories_split_correctly(self):
+        jpg = self._file("i.jpg")
+        mp4 = self._file("v.mp4")
+        ogg = self._file("a.ogg")
+        pdf = self._file("d.pdf")
+        cmd = build_command("look", Path("/tmp"), image_paths=[jpg, mp4, ogg, pdf])
+        self.assertEqual(cmd.count("--file"), 1)
+        self.assertEqual(cmd[cmd.index("--file") + 1], str(jpg))
+        text = cmd[-1]
+        self.assertIn(str(mp4), text)
+        self.assertIn(str(ogg), text)
+        self.assertIn(str(pdf), text)
+        self.assertIn("video", text.lower())
+        self.assertIn("STT", text)
+        self.assertIn("pdftotext", text)
+
+    def test_unknown_extension_goes_to_note(self):
+        b = self._file("data.bin")
+        cmd = build_command("look", Path("/tmp"), image_paths=[b])
+        self.assertNotIn("--file", cmd)
+        self.assertIn(str(b), cmd[-1])
+        self.assertIn("unknown type", cmd[-1])
+
+
+class TestClaudeAttachmentNotes(unittest.TestCase):
+    """The same rule for claude: only images get @links (the model sees them);
+    every other attachment goes as a prompt-text note with a processing hint —
+    the model cannot see/hear video or audio either, and @-mentions of those
+    made the agent report errors or answer without processing (verified
+    2027-01-01)."""
+
+    def setUp(self):
+        self._patches = [
+            patch.object(config, "AGENT_BACKEND", "claude"),
+            patch.object(config, "AGENT_COMMAND", "claude"),
+            patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
+            patch.object(config, "AGENT_GENDER", ""),
+        ]
+        for p in self._patches:
+            p.start()
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+
+    def tearDown(self):
+        for p in self._patches:
+            p.stop()
+
+    def _file(self, name: str) -> Path:
+        p = Path(self._tmp.name) / name
+        p.touch()
+        return p
+
+    def _prompt(self, cmd: list[str]) -> str:
+        return cmd[cmd.index("--print") + 1]
+
+    def test_image_goes_as_at_mention(self):
+        p = self._file("i.jpg")
+        cmd = build_command("look", Path("/tmp"), image_paths=[p])
+        self.assertIn(f"@{p}", self._prompt(cmd))
+
+    def test_jpeg_case_insensitive_at_mention(self):
+        p = self._file("x.JPEG")
+        cmd = build_command("look", Path("/tmp"), image_paths=[p])
+        self.assertIn(f"@{p}", self._prompt(cmd))
+
+    def test_video_goes_as_note_not_mention(self):
+        v = self._file("v.mp4")
+        cmd = build_command("look", Path("/tmp"), image_paths=[v])
+        prompt = self._prompt(cmd)
+        self.assertNotIn(f"@{v}", prompt)
+        self.assertIn(str(v), prompt)
+        self.assertIn("video", prompt.lower())
+
+    def test_mixed_only_images_mentioned(self):
+        jpg = self._file("i.jpg")
+        mp4 = self._file("v.mp4")
+        mp3 = self._file("t.mp3")
+        cmd = build_command("look", Path("/tmp"), image_paths=[jpg, mp4, mp3])
+        prompt = self._prompt(cmd)
+        self.assertIn(f"@{jpg}", prompt)
+        self.assertNotIn(f"@{mp4}", prompt)
+        self.assertNotIn(f"@{mp3}", prompt)
+        self.assertIn(str(mp4), prompt)
+        self.assertIn(str(mp3), prompt)
 
 
 class TestOpencodeParse(unittest.TestCase):

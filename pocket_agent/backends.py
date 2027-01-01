@@ -58,6 +58,74 @@ def _system_prompt() -> str:
 
 
 # ---------------------------------------------------------------------------
+# Attachments: files the model can take vs prompt-text notes
+# ---------------------------------------------------------------------------
+
+# The agent model takes TEXT and IMAGES only (the gufo model config declares
+# capabilities.input = ["text", "image"]; verified 2027-01-01 with a full
+# attachment-type matrix against both backends). Any other file passed as an
+# attachment produces noise instead of content:
+#   - opencode v2.7.0 checks each --file's type against the model capabilities
+#     and injects `ERROR: Cannot read <f> (this model does not support X input).
+#     Inform the user.` for video/audio/pdf — the agent either reports that
+#     error to the user or works around it silently;
+#   - opencode also silently DROPS some types (zip: the agent saw no attachment
+#     at all and had to discover the file by listing the directory);
+#   - claude forwards the file, but the model still cannot see/hear video or
+#     audio, so the agent decodes them with shell tools anyway.
+# One rule for both backends: IMAGES go as files (the model sees them),
+# EVERYTHING ELSE goes as a prompt-text reference with a per-type hint.
+_IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})
+_VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".3gp", ".m4v"})
+_AUDIO_EXTS = frozenset({".ogg", ".opus", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".amr"})
+
+
+def _is_image(p: Path) -> bool:
+    return p.suffix.lower() in _IMAGE_EXTS
+
+
+def _attachment_manual_note(paths: list[Path]) -> str:
+    """The prompt block for attachments NOT passed as files (everything except
+    images). Agent-facing technical text (like _opencode_oversized_note) — no
+    locale keys, one default. Each file carries its size (when stat works) and
+    a type-specific processing hint, so the agent goes straight to the right
+    tool instead of receiving an "unsupported input" error from the CLI.
+    """
+    hints = {
+        "video": ("video — the model cannot take video: extract frames "
+                  "(e.g. ffmpeg -vf fps=1/2 f%02d.png), read the images, and "
+                  "transcribe the audio track (STT) if there is one"),
+        "audio": ("audio — the model cannot hear audio: transcribe it with "
+                  "your STT tool and answer from the text"),
+        "pdf": ("document — read it yourself (pdftotext or the Read tool; "
+                "scanned pages: pdftoppm to images, then read them)"),
+    }
+    lines = []
+    for p in paths:
+        ext = p.suffix.lower()
+        if ext in _VIDEO_EXTS:
+            kind = "video"
+        elif ext in _AUDIO_EXTS:
+            kind = "audio"
+        elif ext == ".pdf":
+            kind = "pdf"
+        else:
+            kind = None
+        hint = hints.get(
+            kind,
+            "unknown type — identify it (file command) and read it with "
+            "suitable tools (archives: unzip -l first, then extract)",
+        )
+        try:
+            size = f", {p.stat().st_size / (1024 * 1024):.1f} MiB"
+        except OSError:
+            size = ""
+        lines.append(f"- {p} ({ext.lstrip('.') or 'no extension'}{size}): {hint}")
+    return ("[Attachments NOT passed as files — the model takes text and "
+            "images only; process each yourself from disk:]\n" + "\n".join(lines))
+
+
+# ---------------------------------------------------------------------------
 # claude backend
 # ---------------------------------------------------------------------------
 
@@ -79,14 +147,21 @@ def _claude_build_command(
       None — the base config.COMMAND_ARGS are used.
     """
     final_prompt = prompt.strip()
-    if image_paths:
+    image_paths = image_paths or []
+    # Only images go as @links (the model sees them); everything else goes as a
+    # prompt-text note with a processing hint — see the attachment-rule comment
+    # above (opencode injects an "unsupported input" error for non-images; the
+    # model cannot see/hear them anyway).
+    img_refs = [p for p in image_paths if _is_image(p)]
+    manual = [p for p in image_paths if not _is_image(p)]
+    if img_refs:
         # Add file mentions as @links — this is exactly how Claude recognizes an
         # attachment in a prompt (also in -p mode). The format "path" in quotes
         # WITHOUT @ does NOT work: the model sees plain text about a file and
         # doesn't get the image (verified: with @ the image is described correctly,
         # without @ Claude tries to read the file via Read/bash). Claude figures
         # out the type by the extension itself.
-        refs = [f"@{p}" for p in image_paths]
+        refs = [f"@{p}" for p in img_refs]
         if final_prompt:
             final_prompt = final_prompt + i18n.t("runner.files_attached", refs=", ".join(refs))
         else:
@@ -95,6 +170,9 @@ def _claude_build_command(
             # session context. We don't add the "Files (attached)" note, so it
             # isn't taken as a task.
             final_prompt = " ".join(refs)
+    if manual:
+        note = _attachment_manual_note(manual)
+        final_prompt = f"{final_prompt}\n\n{note}" if final_prompt else note
 
     cmd = [config.AGENT_COMMAND]
     args = config.COMMAND_ARGS if command_args is None else command_args
@@ -248,7 +326,14 @@ def _opencode_build_command(
     if resume_session_id:
         cmd += ["--session", resume_session_id]
     oversized: list[Path] = []
+    manual: list[Path] = []
     for p in image_paths or []:
+        if not _is_image(p):
+            # Non-image (video/audio/pdf/...) — the model takes text and images
+            # only; --file would inject an "unsupported input" error (or be
+            # silently dropped). The prompt note carries the path + hint instead.
+            manual.append(p)
+            continue
         try:
             too_big = p.stat().st_size > _OPENCODE_FILE_MAX_BYTES
         except OSError:
@@ -265,6 +350,9 @@ def _opencode_build_command(
         text = f"{joined}\n\n{text}" if text else joined
     if oversized:
         note = _opencode_oversized_note(oversized)
+        text = f"{text}\n\n{note}" if text else note
+    if manual:
+        note = _attachment_manual_note(manual)
         text = f"{text}\n\n{note}" if text else note
     # An empty message is allowed when files are attached (opencode run [message])
     if text:
