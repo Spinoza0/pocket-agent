@@ -204,5 +204,14 @@
   "cmd.watch_off": "Наблюдение выключено.",
   "cmd.watch_thinking": "агент думает",
   "cmd.watch_line": "⏳ Выполняется {dur} | Проект: {proj} | Последний инструмент: {event} | Сессия: {sid}",
+  "cmd.watch_head": "⏳ Выполняется {dur} | Проект: {proj}",
+  "cmd.watch_now_running": "Сейчас: {tool} ({dur}): {cmd}",
+  "cmd.watch_last_done": "Последний тул: {tool}",
+  "cmd.watch_last_done_status": "Последний тул: {tool} ({status})",
+  "cmd.watch_status_running": "выполняется",
+  "cmd.watch_status_completed": "завершён",
+  "cmd.watch_status_error": "ошибка",
+  "cmd.watch_progress": "Прогресс агента: {text}",
+  "cmd.watch_counts": "Тулов: {n}, ошибок: {m} | Сессия: {sid}",
   "cmd.status_run": "Выполняется: {dur} | Последний инструмент: {event} | Сессия: {sid}"
 }
