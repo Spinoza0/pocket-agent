@@ -162,6 +162,20 @@ Bumping `BOT_VERSION` happens on every PR, but creating the git **tag** and the
 several PRs). The release step below describes how to create it when asked. So a
 bumped `main` does not automatically get a tag/release on every merge.
 
+### Release notes style
+
+Release notes tell the maintainer and users *what changed*, nothing more.
+
+- **Short**: a few bullets, one idea per bullet.
+- **Essence**: what the user gets now, in plain language. No incident stories,
+  dates, diagnostic details, or root-cause narratives — unless a change only
+  makes sense with that context.
+- **No secrets**: no tokens, personal paths, chat IDs, hostnames, or
+  machine-specific values.
+- **No extra detail**: skip internal refactors, test counts, and implementation
+  mechanics unless explicitly asked.
+- English only, like everything on GitHub; verify with the Cyrillic gate above.
+
 ### Release steps
 
 1. **Update the version in code**: bump `BOT_VERSION` in

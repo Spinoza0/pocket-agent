@@ -152,7 +152,10 @@ WorkingDirectory=%h
 Environment=PATH=$bin_dir:$sbin_dir:%h/.local/bin:%h/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 $lang_line
 ExecStart=$LAUNCHER
-Restart=on-failure
+# always — a run that exits 0 (e.g. the startup lock found a live sibling)
+# must not leave the service dead for good; StartLimitBurst above caps the
+# restart loop. on-failure was too narrow (observed 2027-01-01).
+Restart=always
 RestartSec=5
 
 [Install]

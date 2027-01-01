@@ -86,6 +86,20 @@ class TestTryCreateLock(unittest.TestCase):
             finally:
                 os.path.exists(lock_path) and os.unlink(lock_path)
 
+    def test_empty_lock_taken_over(self):
+        # An empty or unreadable lock must be treated as stale and taken over,
+        # not block forever (2027-01-01 restart race).
+        with NamedTemporaryFile("w+", delete=False) as f:
+            lock_path = f.name  # file exists, contents empty
+        with mock.patch("pocket_agent.process._LOCK_FILE", Path(lock_path)), \
+                mock.patch.object(os, "getpid", return_value=1000):
+            try:
+                self.assertTrue(_try_create_lock())
+                with open(lock_path) as f:
+                    self.assertEqual(f.read().strip(), "1000")
+            finally:
+                os.path.exists(lock_path) and os.unlink(lock_path)
+
 
 if __name__ == "__main__":
     unittest.main()
