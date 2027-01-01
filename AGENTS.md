@@ -436,25 +436,31 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 
 ### Library — Kurigram, NOT the official Pyrogram
 
-- The package is **kurigram**, pinned to a COMMIT — `requirements.txt` carries
-  `git+https://github.com/kurigram-org/kurigram.git@d5f3bd82...` — NOT the
-  floating `@main`. Reason (issue 2027-01-01): the "Layer 239" schema update
-  on main broke the package — `raw/base/__init__.py` imports `.model` but
-  `raw/base/model.py` is missing (and on current main `raw/__init__.py`
-  imports `types/functions/base/all`, none of which exist anymore), so
-  `import pyrogram` died at launch and the service crash-looped on every
-  fresh install. The pinned commit is the last one verified in production
-  (0.29.0 ran on it; MTProxy present). Before re-pinning: install the new
-  main into a scratch venv, check `import pyrogram` AND
-  `from pyrogram.connection.proxy import MTProxy`, then update the pin in
-  `requirements.txt` + this file together.
-- Requires **Python >=3.10** (the venv is currently on **3.14**). Won't install on 3.9.
-- Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
-- **Do NOT install the wheel `kurigram>=2.2.25`**: the release has **no** native
-  MTProto-proxy support (only `tg://socks`). Native `tg://proxy?...secret=ee`
-  (FakeTLS, SNI) — **only in the git `main` branch** (the pinned commit above
-  is on main). Check:
+- The package is **kurigram** from PyPI, tracked at the LATEST RELEASE:
+  `requirements.txt` carries `kurigram>=2.2.28` (owner rule, 2027-01-01).
+  The `>=` floor means: a fresh venv (brew install/reinstall, new Cellar)
+  always gets the newest release, while an installed version satisfies the
+  floor — a broken new release cannot touch a RUNNING service, it lands only
+  on the next fresh install.
+- **The wheels DO carry the native MTProxy support** (verified 2027-01-01:
+  the 2.2.27 and 2.2.28 wheels both import and expose
+  `pyrogram.connection.proxy.MTProxy` on python3.12 — the older claim here
+  that the wheels lacked MTProxy was stale). The git branch is not required
+  for the proxy; it was only required while the wheels lacked it.
+- Incident 2027-01-01: the floating `@main` broke ("Layer 239" schema
+  update: `raw/base/__init__.py` imports `.model`, but `model.py` is missing;
+  current main is broken too — `raw/__init__.py` imports directories that no
+  longer exist) — every fresh install crash-looped on 0.30.0. Hotfix 0.30.1
+  pinned commit `d5f3bd82` (the last production-verified one); the
+  latest-release scheme above replaced that pin the same day. Upstream
+  issue: kurigram-org/kurigram#610.
+- **Fallback**: if a new release breaks fresh installs, pin
+  `kurigram==<last-known-good>` in requirements.txt — and verify in a
+  scratch venv first: `import pyrogram` +
   `from pyrogram.connection.proxy import MTProxy`.
+- Requires **Python >=3.10** (the dev venv is currently on **3.14**; the
+  brew service venv on **3.12**). Won't install on 3.9.
+- Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
 
 ### Telegram proxy (MTProxy / Web proxy) — no proxy-bridge
 
