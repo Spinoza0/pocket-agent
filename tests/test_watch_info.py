@@ -1,7 +1,7 @@
 """Tests for the informative /watch line (2027-01-01, owner spec):
 secret masking, opencode-DB enrichment (live tool status + command, agent
-progress text, tool counts), fail-safe fallback to the plain format, and
-locale-key parity between ru and en."""
+progress text, tool counts), time-ordering (the ordinal bug), run scoping,
+fail-safe fallback to the plain format, and locale-key parity ru/en."""
 
 import json
 import os
@@ -16,7 +16,6 @@ from unittest import mock
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
 from pocket_agent import commands, config, i18n  # noqa: E402
-from pocket_agent.process import fmt_dur  # noqa: E402
 
 SESSION = "ses_test_watch_info"
 
@@ -36,24 +35,26 @@ SECRET_CMD = ("curl -s -m 5 -H 'Authorization: Bearer sk-ant-api03-"
 
 
 def _make_db(tmpdir: str, parts: list) -> str:
-    """Minimal session_part table; parts = [(type, data_dict), ...]."""
+    """Minimal session_part table; parts = [(type, data_dict, t_ms, ordinal),
+    ...]. Ordinal is explicit: it is the part's position inside its own
+    message, and the ordering bug was exactly about it not matching time."""
     path = os.path.join(tmpdir, "opencode.db")
     db = sqlite3.connect(path)
     db.execute("CREATE TABLE session_part (message_id TEXT, session_id TEXT, "
-               "ordinal INTEGER, type TEXT, data TEXT)")
-    for i, (ptype, data) in enumerate(parts):
-        db.execute("INSERT INTO session_part VALUES (?,?,?,?,?)",
-                   (f"m{i}", SESSION, i, ptype, json.dumps(data)))
+               "ordinal INTEGER, type TEXT, data TEXT, time_created INTEGER)")
+    for i, (ptype, data, t_ms, ordinal) in enumerate(parts):
+        db.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?)",
+                   (f"m{i}", SESSION, ordinal, ptype, json.dumps(data), t_ms))
     db.commit()
     db.close()
     return path
 
 
-def _running_tool(created_ms_ago: float = 270.0) -> dict:
+def _running_tool(created_s_ago: float = 270.0) -> dict:
     return {
         "type": "tool", "name": "shell",
         "state": {"status": "running", "input": {"command": SECRET_CMD}},
-        "time": {"created": time.time() * 1000 - created_ms_ago * 1000},
+        "time": {"created": time.time() * 1000 - created_s_ago * 1000},
     }
 
 
@@ -122,12 +123,13 @@ class TestWatchExtra(unittest.TestCase):
         self.assertEqual(commands._watch_extra(""), {})
 
     def test_parses_tool_and_text_and_counts(self):
+        now = time.time() * 1000
         with TemporaryDirectory() as td:
             db = _make_db(td, [
                 ("tool", {"type": "tool", "name": "read",
-                          "state": {"status": "error"}}),   # ordinal 0
-                ("text", _text_part("batches done 255/310")),  # ordinal 1
-                ("tool", _running_tool()),                  # ordinal 2 — свежий
+                          "state": {"status": "error"}}, now - 300_000, 0),
+                ("text", _text_part("batches done 255/310"), now - 200_000, 1),
+                ("tool", _running_tool(60), now - 60_000, 2),
             ])
             with mock.patch.object(config, "OPENCODE_DB", db):
                 extra = commands._watch_extra(SESSION)
@@ -135,6 +137,41 @@ class TestWatchExtra(unittest.TestCase):
             self.assertEqual(extra["text"], "batches done 255/310")
             self.assertEqual(extra["tool_total"], 2)
             self.assertEqual(extra["tool_errors"], 1)
+
+    def test_stale_high_ordinal_loses_to_newer(self):
+        # The 2027-01-01 bug: ordinal is the position inside a message, so an
+        # old part with a high ordinal shadowed newer ones forever. Time
+        # ordering must win regardless of ordinal.
+        now = time.time() * 1000
+        with TemporaryDirectory() as td:
+            db = _make_db(td, [
+                ("text", _text_part("старый клип из прошлой задачи"),
+                 now - 120_000, 50),   # high ordinal, older time
+                ("tool", _running_tool(60), now - 60_000, 1),
+                ("text", _text_part("свежий прогресс текущей задачи"),
+                 now - 30_000, 1),
+            ])
+            with mock.patch.object(config, "OPENCODE_DB", db):
+                extra = commands._watch_extra(SESSION)
+            self.assertEqual(extra["text"], "свежий прогресс текущей задачи")
+
+    def test_scoped_to_current_run(self):
+        # Parts from before the run started belong to an earlier task and
+        # must not surface.
+        now = time.time() * 1000
+        since_ms = now - 2_300_000  # run started 2300 s ago (matches _run)
+        with TemporaryDirectory() as td:
+            db = _make_db(td, [
+                ("text", _text_part("результат прошлой задачи"),
+                 now - 2_400_000, 0),   # before the run start
+                ("tool", _running_tool(60), now - 60_000, 1),
+                ("text", _text_part("прогресс текущего прогона"),
+                 now - 30_000, 2),
+            ])
+            with mock.patch.object(config, "OPENCODE_DB", db):
+                extra = commands._watch_extra(SESSION, since_ms=since_ms)
+            self.assertEqual(extra["text"], "прогресс текущего прогона")
+            self.assertEqual(extra["tool_total"], 1)
 
 
 class TestWatchLine(unittest.TestCase):
@@ -148,9 +185,11 @@ class TestWatchLine(unittest.TestCase):
                 return commands._watch_line(_run(session_id))
 
     def test_running_tool_shows_masked_command_and_progress(self):
+        now = time.time() * 1000
         line = self._line([
-            ("tool", _running_tool()),
-            ("text", _text_part("batches done 255/310, 2560 строк")),
+            ("tool", _running_tool(270), now - 270_000, 0),
+            ("text", _text_part("batches done 255/310, 2560 строк"),
+             now - 60_000, 1),
         ])
         self.assertTrue(line.startswith("⏳ Выполняется "))
         self.assertIn("Проект: pocket-agent", line)
@@ -166,17 +205,20 @@ class TestWatchLine(unittest.TestCase):
         self.assertIn(f"Сессия: {SESSION}", line)
 
     def test_completed_tool_shows_status(self):
+        now = time.time() * 1000
         line = self._line([
             ("tool", {"type": "tool", "name": "edit",
                       "state": {"status": "completed",
-                                "input": {"file": "/x/y.py"}}}),
+                                "input": {"file": "/x/y.py"}}},
+             now - 60_000, 0),
         ])
         self.assertIn("Последний тул: edit (завершён)", line)
 
     def test_error_tool_shows_status(self):
+        now = time.time() * 1000
         line = self._line([
             ("tool", {"type": "tool", "name": "shell",
-                      "state": {"status": "error"}}),
+                      "state": {"status": "error"}}, now - 60_000, 0),
         ])
         self.assertIn("Последний тул: shell (ошибка)", line)
 
@@ -199,6 +241,20 @@ class TestWatchLine(unittest.TestCase):
             line = commands._watch_line(run)
         self.assertIn("Последний инструмент: shell", line)
         self.assertNotIn("Сейчас:", line)
+
+    def test_stale_clip_never_surfaces(self):
+        # End-to-end reproduction of the reported bug: a run that has just
+        # started must NOT show a 3.5-hour-old text part from an earlier task
+        # even though that part has the highest ordinal in the session.
+        now = time.time() * 1000
+        line = self._line([
+            ("text", _text_part("Короткий беззвучный клип — тизер-GIF"),
+             now - 12_600_000, 99),     # 3.5 h ago, highest ordinal
+            ("tool", {"type": "tool", "name": "read",
+                      "state": {"status": "completed"}}, now - 90_000, 1),
+        ])
+        self.assertNotIn("клип", line.lower())
+        self.assertIn("Последний тул: read (завершён)", line)
 
 
 class TestLocaleParity(unittest.TestCase):
