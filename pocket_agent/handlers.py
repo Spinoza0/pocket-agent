@@ -98,14 +98,18 @@ def _busy_text(depth: int) -> str:
 # same chat within this window are merged into ONE prompt and get ONE agent
 # run with ONE indicator. N sequential runs could invert arrival order (issue
 # 01.01.2027 03:08:41: a forward was answered before the question that
-# referenced it, against the wrong session). Hard-coded like
+# referenced it, against the wrong session). Extended the same day after the
+# sticker+question incident (01.01.2027 12:15 MSK): an attachment bypassed
+# the window, answered in its own run, and the question sent together with
+# it landed in a second run behind the chat lock. Hard-coded like
 # reply_context.MAX_QUOTE_DEPTH — a guard, not a setting.
 MESSAGE_BUFFER_WINDOW_SECONDS = 1.5
 
-# Per-chat pending packages: [(message, text, st, project_root, sandbox)] in
-# arrival order. The first message starts the window and its flush task;
-# later messages join the package but never extend the wait (fixed window,
-# not sliding).
+# Per-chat pending packages: [(message, text, st, project_root, sandbox,
+# attach)] in arrival order; attach is None (plain text) or
+# (kind, ext, sniff_ext) for an attachment — downloaded at flush time.
+# The first message starts the window and its flush task; later messages
+# join the package but never extend the wait (fixed window, not sliding).
 _chat_buffers: dict[str, list] = {}
 
 
@@ -121,7 +125,7 @@ def _message_time(message) -> str:
     return d.strftime("%H:%M:%S")
 
 
-def _merge_package(package: list) -> str:
+def _merge_package(package: list, file_refs=None) -> str:
     """Merge a buffered package into one prompt.
 
     One message — its text unchanged: a lone message must not gain block
@@ -129,32 +133,43 @@ def _merge_package(package: list) -> str:
 
         [<header: N, author, time>]
         <text>
+        [<attachment ref line, when the message carried a file>]
 
     The header tells the agent whose words are whose and which came first
-    (owner spec format, mirroring the reply-context quote blocks).
+    (owner spec format, mirroring the reply-context quote blocks). file_refs
+    is a per-item list of ready prompt lines ("📎 <kind>: @<path>") for the
+    attachments downloaded at flush time — they tie each file to its message.
     """
     if len(package) == 1:
         return package[0][1]
     blocks = []
-    for n, (message, text, _st, _root, _sandbox) in enumerate(package, 1):
+    for n, (message, text, _st, _root, _sandbox, _attach) in enumerate(package, 1):
         header = i18n.t("prompt.message_header", n=n,
                          author=author_label(message),
                          time=_message_time(message))
-        blocks.append(f"{header}\n{text.strip()}")
+        body = text.strip()
+        ref = file_refs[n - 1] if file_refs else None
+        if ref:
+            body = f"{body}\n{ref}" if body else ref
+        blocks.append(f"{header}\n{body}")
     return "\n\n".join(blocks)
 
 
 def _enqueue_for_window(client, chat_key: str, message, text: str,
-                         st, project_root: str, sandbox: bool):
+                         st, project_root: str, sandbox: bool, attach=None):
     """Buffer a message for the fixed window; the first message starts it.
 
     The flush task is registered in _chat_run_tasks so /stop's pre-launch
     path cancels a package that has not launched yet. The launch itself
     reuses the st/project_root validated at buffer time — a re-entry into
     on_chat would re-buffer and loop.
+
+    attach — None for plain text, or (kind, ext, sniff_ext) for an
+    attachment: the download happens at flush time, after the package
+    indicator is out.
     """
     package = _chat_buffers.setdefault(chat_key, [])
-    package.append((message, text, st, project_root, sandbox))
+    package.append((message, text, st, project_root, sandbox, attach))
     if len(package) > 1:
         return
     task = _start_bg(_flush_chat_buffer(client, chat_key, sandbox))
@@ -169,7 +184,11 @@ def _enqueue_for_window(client, chat_key: str, message, text: str,
         except ValueError:
             pass
 
-    task.add_done_callback(_forget)
+    # Tests may replace _start_bg with a mock returning a plain coroutine —
+    # only a real Task supports done callbacks (same guard as _launch_run).
+    add_cb = getattr(task, "add_done_callback", None)
+    if add_cb is not None:
+        add_cb(_forget)
 
 
 async def _flush_chat_buffer(client, chat_key: str, sandbox: bool):
@@ -178,6 +197,13 @@ async def _flush_chat_buffer(client, chat_key: str, sandbox: bool):
     A /stop landing during the window cancels this task and drops the
     package. The last message is the reply target: its reply context and
     author block ride along with the merged prompt.
+
+    Attachments in the package are downloaded HERE — after the indicator is
+    out (a large file takes minutes over MTProto and the user must see the
+    bot is alive during it) and before the run. A failed download does not
+    kill the package: the error is reported per file and the run proceeds
+    with whatever survived (text included). When nothing survived and no
+    text arrived, the errors go out and no run happens.
     """
     try:
         await asyncio.sleep(MESSAGE_BUFFER_WINDOW_SECONDS)
@@ -188,9 +214,84 @@ async def _flush_chat_buffer(client, chat_key: str, sandbox: bool):
     package = _chat_buffers.pop(chat_key, None)
     if not package:
         return
-    _launch_run(client, package[-1][0], package[-1][2],
-                _merge_package(package), [],
-                cwd=package[-1][3], sandbox=sandbox)
+    target, st, project_root = package[-1][0], package[-1][2], package[-1][3]
+    # Bump BEFORE the send: no await between the bump and the read, so the
+    # queue text cannot miss a run started in the same second (same pattern
+    # as _run_and_reply). The drop happens in the finally below, or in the
+    # run's finally once the run takes the package over.
+    depth = _depth_bump(chat_key)
+    busy = None
+    busy_chat = None
+    busy_msg_id = None
+    handed_off = False
+    try:
+        busy = await _send_busy_indicator(target, _busy_text(depth))
+        busy_chat = busy.chat.id if busy else None
+        busy_msg_id = busy.id if busy else None
+        paths, file_refs, errors = await _download_package(client, package)
+        # Report every failed file — the run proceeds with whatever survived.
+        for err in errors:
+            await _reply(target, err)
+        if not paths and not any((item[1] or "").strip() for item in package):
+            # Nothing survived and nothing was said — no run.
+            return
+        _launch_run(client, target, st, _merge_package(package, file_refs),
+                     paths, cwd=project_root, sandbox=sandbox, busy=busy)
+        handed_off = True
+    finally:
+        if not handed_off:
+            # Pre-launch failure or cancellation: remove the indicator and
+            # the depth bump the run will never drop.
+            try:
+                await _delete_busy(client, busy_chat, busy_msg_id)
+            except BaseException:
+                pass
+            _depth_drop(chat_key)
+
+
+async def _download_package(client, package):
+    """Download every attachment of a buffered package, in arrival order.
+
+    Returns (paths, file_refs, errors): the downloaded file paths for the
+    run, a per-item prompt line tying each file to its message block
+    ("📎 <kind>: @<path>"), and the human failure messages. Files land in
+    the project's .pocket_agent_attach so the @path is read by the agent
+    (the attachment must be inside the process's cwd).
+    """
+    paths: list[Path] = []
+    file_refs: list = [None] * len(package)
+    errors: list = []
+    if not any(item[5] for item in package):
+        return paths, file_refs, errors
+    attach_dir = Path(package[0][3]) / ".pocket_agent_attach"
+    attach_dir.mkdir(parents=True, exist_ok=True)
+    for n, item in enumerate(package):
+        attach = item[5]
+        if attach is None:
+            continue
+        kind, ext, sniff_ext = attach
+        # Photos download with a neutral extension, then the real one is
+        # detected by content and the file renamed — the Pyrogram photo
+        # object carries no mime_type/file_name.
+        download_ext = ".img" if sniff_ext else ext
+        fname = f"pocket_agent_{kind}_{time.time_ns()}{download_ext}"
+        attach_path = attach_dir / fname
+        err = await download_media_with_retry(client, item[0], attach_path)
+        if err:
+            errors.append(i18n.t("handlers.download_fail", kind=kind, e=err))
+            continue
+        if sniff_ext:
+            real_ext = _sniff_image_ext(attach_path)
+            if real_ext != download_ext:
+                renamed = attach_path.with_suffix(real_ext)
+                try:
+                    attach_path.rename(renamed)
+                    attach_path = renamed
+                except OSError:
+                    pass  # couldn't rename — keep as downloaded
+        paths.append(attach_path)
+        file_refs[n] = f"📎 {kind}: @{attach_path}"
+    return paths, file_refs, errors
 
 
 async def _send_busy_indicator(message, text: str):
@@ -232,9 +333,9 @@ def _launch_run(client, message, st, prompt: str, image_paths, cwd, sandbox: boo
     """Launch _run_and_reply as a background task and track it per chat key
     (_chat_run_tasks) so /stop can cancel queued runs of the same chat.
 
-    busy — the "working" indicator already sent by _handle_attachment BEFORE
-    the attachment download; _run_and_reply reuses it instead of sending a
-    second one.
+    busy — the "working" indicator already sent by the buffered-package flush
+    (_flush_chat_buffer) BEFORE its downloads; _run_and_reply reuses it
+    instead of sending a second one.
     """
     chat_key = session_key(message.chat.id, sandbox)
     task = _start_bg(
@@ -522,8 +623,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
     without a stored session starts a new one. Never the directory's latest
     session — that would leak one chat's context into another chat's run.
 
-    busy — the "working" indicator already sent by _handle_attachment BEFORE
-    the attachment download; it is reused, not sent a second time.
+    busy — the "working" indicator already sent by the buffered-package flush
+    (_flush_chat_buffer) before its attachment downloads; it is reused, not
+    sent a second time.
     """
     project = Path(cwd) if cwd else Path(st.project_root)
     # Mask this working dir in every reply/attachment sent during the run.
@@ -540,8 +642,8 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
 
     # The indicator goes out FIRST — before the reply-context download below:
     # a large quoted file takes minutes over MTProto, and the user must see
-    # the bot is alive during it (issue seen 2026-12-31). _handle_attachment
-    # may have sent it already (before its own download) — then reuse it.
+    # the bot is alive during it (issue seen 2026-12-31). The buffered-package
+    # flush may have sent it already (before its own downloads) — then reuse it.
     if busy is not None:
         busy_chat = busy.chat.id
         busy_msg_id = busy.id
@@ -754,8 +856,8 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         # above still removes the indicator (a no-op when already cleaned).
         await _cleanup_busy()
         # The run is over — remove it from the chat's queue counter (the
-        # pre-sent indicator of _handle_attachment is counted here too: the
-        # bump happened there, the drop always happens here).
+        # pre-sent indicator of the buffered-package flush is counted here
+        # too: the bump happened there, the drop always happens here).
         _depth_drop(chat_key)
         # Take the run out of the live registry and stop any /watch heartbeat.
         unregister_run(chat_key, run)
@@ -843,32 +945,32 @@ async def _handle_attachment(
     prompt_override: Optional[str] = None,
     sniff_ext: bool = False,
 ):
-    """Common attachment handling logic: photo/video/audio/file → the agent.
+    """Common attachment handling logic: photo/video/audio/file/sticker → the agent.
 
-    We place the file inside the active project (not /tmp) so the @path in the
-    prompt is guaranteed to be read by the agent as an attachment (the attachment
-    must be in the process's cwd). After processing it's deleted only if
-    AUTO_DELETE_ATTACH is on, otherwise the file stays (cleanup via /clearattach).
+    The attachment joins the fixed-window package like any other message
+    (owner spec 2027-01-01, extended the same day after the sticker+question
+    incident): messages arriving together become ONE prompt and ONE agent
+    run. The download itself happens at flush time (_flush_chat_buffer),
+    after the package indicator is out — a large file takes minutes over
+    MTProto and the user must see the bot is alive during it.
 
-    The caption becomes the prompt. If there's no caption — we go to the agent with
-    an EMPTY prompt: it sees the @attachment itself and keeps it in the session
-    context. If the caption is a command (/...) — we handle it as on_command;
-    the attachment is irrelevant.
+    The caption becomes the prompt text of the message block. If there's no
+    caption — a lone attachment runs with an EMPTY prompt: the agent sees
+    the @attachment itself and keeps it in the session context. If the
+    caption is a command (/...) — on_command runs immediately and the file
+    is never downloaded; the attachment is irrelevant for a command.
 
-    Some checks are left to the agent itself: it decides how to process the file
-    (extracts frames from a video or transcribes audio itself). We do NOT check
-    the availability of external utilities in advance and don't refuse — we just
-    hand the file over and the agent sorts it out.
+    Some checks are left to the agent itself: it decides how to process the
+    file (extracts frames from a video or transcribes audio itself). We do
+    NOT check the availability of external utilities in advance and don't
+    refuse — we just hand the file over and the agent sorts it out.
 
-    attachment — the attachment object (photo/video/audio/voice/document).
-    kind — the human name ("photo", "video", "audio", "file").
-    ext — the file extension (.jpg, .mp4, .mp3, .pdf, ...).
-    sniff_ext — for photos: after download, detect the real extension by content
-    (PNG/JPEG/WebP/GIF) and rename the file so the agent sees the right type (the
-    Pyrogram photo object carries no mime_type/file_name).
+    kind — the human name ("фото", "видео", ...). ext — the file extension
+    (.jpg, .mp4, .mp3, .pdf, ...). sniff_ext — for photos: detect the real
+    extension by content after download and rename the file.
 
-    sandbox=True — the @helpbot context: we work in SANDBOX_ROOT (or the sandbox
-    project), not the regular project_root. prompt_override — replaces caption for @helpbot.
+    sandbox=True — the @helpbot context. prompt_override — replaces the
+    caption for @helpbot.
     """
     user_id = _author(message)
     st = store.get(user_id)
@@ -881,75 +983,18 @@ async def _handle_attachment(
     if not project_root:
         await _reply(message, i18n.t("handlers.select_project"))
         return
-    project = Path(project_root)
 
-    # The "working" indicator goes out BEFORE the download: a large file takes
-    # minutes over MTProto, and the user must see the bot is alive during it
-    # (the same reason _run_and_reply sends it before collect_reply_context).
-    # Bump BEFORE the send (sync — no await between bump and read): the queue
-    # text must reflect runs started in the same second (issue 01.01.2027
-    # 03:08:41). The drop happens in _run_and_reply's finally on success; the
-    # failure paths below drop it themselves.
-    chat_key = session_key(message.chat.id, sandbox)
-    busy_text = _busy_text(_depth_bump(chat_key))
-    busy = await _send_busy_indicator(message, busy_text)
+    caption = (prompt_override if prompt_override is not None
+               else (message.caption or "").strip())
+    if caption.startswith("/"):
+        # The caption is a command (e.g. /status): handle it, the attachment
+        # is irrelevant — no window, no download.
+        await on_command(client, message, caption, sandbox=sandbox)
+        return
 
-    async def _drop_busy():
-        await _delete_busy(client,
-                           busy.chat.id if busy else None,
-                           busy.id if busy else None)
-
-    try:
-        # A subfolder inside the project for temporary attachments (deleted with the file)
-        attach_dir = project / ".pocket_agent_attach"
-        attach_dir.mkdir(parents=True, exist_ok=True)
-
-        caption = prompt_override if prompt_override is not None else (message.caption or "").strip()
-
-        # For photos (sniff_ext) we download with a neutral extension, then refine the
-        # real one by content and rename — so the @path and the type are correct.
-        download_ext = ".img" if sniff_ext else ext
-        fname = f"pocket_agent_{kind}_{time.time_ns()}{download_ext}"
-        attach_path = attach_dir / fname
-
-        dl_err = await download_media_with_retry(client, message, attach_path)
-        if dl_err:
-            await _drop_busy()
-            _depth_drop(chat_key)
-            await _reply(message, i18n.t("handlers.download_fail", kind=kind, e=dl_err))
-            return
-
-        if sniff_ext:
-            real_ext = _sniff_image_ext(attach_path)
-            if real_ext != download_ext:
-                renamed = attach_path.with_suffix(real_ext)
-                try:
-                    attach_path.rename(renamed)
-                    attach_path = renamed
-                except OSError:
-                    pass  # couldn't rename — keep as downloaded
-
-        if caption.startswith("/"):
-            # The caption is a command (e.g. /status): handle it, the attachment is irrelevant.
-            attach_path.unlink(missing_ok=True)
-            await _drop_busy()
-            _depth_drop(chat_key)
-            await on_command(client, message, caption, sandbox=sandbox)
-            return
-
-        # An attachment with or without a caption: the caption becomes the prompt. If
-        # there's no caption — go to the agent with an EMPTY prompt: it sees the @file
-        # itself and keeps it in the session context (no placeholder). We process in
-        # the background so subsequent messages aren't blocked.
-        # A single algorithm: _run_and_reply resolves the directory's latest session itself.
-        _launch_run(client, message, st, caption, [attach_path],
-                     cwd=str(project), sandbox=sandbox, busy=busy)
-    except BaseException:
-        # Download failed or the task was cancelled (/stop): remove the
-        # indicator before propagating, so a stale "working" never hangs around.
-        await _drop_busy()
-        _depth_drop(chat_key)
-        raise
+    _enqueue_for_window(client, session_key(message.chat.id, sandbox),
+                         message, caption, st, project_root, sandbox,
+                         attach=(kind, ext, sniff_ext))
 
 
 async def on_photo(client, message: Message, sandbox: bool = False, prompt_override: Optional[str] = None):

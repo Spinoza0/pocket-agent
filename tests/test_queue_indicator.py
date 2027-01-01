@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
@@ -120,41 +120,48 @@ class TestQueueIndicatorRace(unittest.TestCase):
 
 
 class TestAttachmentQueueDrop(unittest.TestCase):
-    """_handle_attachment bumps before its early indicator; every failure
-    path must drop the bump (the success path drops it in _run_and_reply)."""
+    """The buffered-package flush bumps the depth counter before its
+    indicator; a pre-launch failure must drop the bump and report the error
+    (the run's finally owns the drop only once the run takes over)."""
 
     def setUp(self):
         handlers._chat_run_depth.clear()
         handlers._chat_locks.clear()
+        handlers._chat_buffers.clear()
 
-    def _run_attachment(self, chat_id, download_result):
-        with TemporaryDirectory() as d:
-            st = UserState(user_id=1, project_root=d)
-            msg = _msg(chat_id, None)
-            msg.photo = SM()
-            with patch.object(handlers, "store") as store_mock, \
-                 patch.object(handlers, "download_media_with_retry",
-                              AsyncMock(return_value=download_result)), \
-                 patch.object(handlers, "_reply",
-                              AsyncMock(return_value=SM(chat=SM(id=chat_id),
-                                                        id=5))) as reply_mock:
-                store_mock.get.return_value = st
-                asyncio.run(handlers._handle_attachment(
-                    SM(delete_messages=AsyncMock()), msg, "фото", ".jpg"))
-            return reply_mock
+    def _flush_attachment(self, chat_id, download_result):
+        st = UserState(user_id=1, project_root="/tmp/proj")
+        msg = _msg(chat_id, "")
+        handlers._chat_buffers[str(chat_id)] = [
+            (msg, "", st, "/tmp/proj", False, ("фото", ".jpg", False))]
+        replies = []
 
-    def test_download_failure_drops_depth(self):
-        reply_mock = self._run_attachment(5186717776, "ERR")
+        async def _reply(m, t):
+            replies.append(t)
+            return SM(chat=SM(id=chat_id), id=5)
+
+        with patch.object(handlers, "download_media_with_retry",
+                          AsyncMock(return_value=download_result)), \
+             patch.object(handlers, "_reply", _reply), \
+             patch.object(handlers, "_run_and_reply", AsyncMock()) as run_mock:
+            client = SM(delete_messages=AsyncMock())
+            asyncio.run(handlers._flush_chat_buffer(
+                client, str(chat_id), False))
+        return replies, run_mock
+
+    def test_download_failure_drops_depth_and_reports(self):
+        replies, run_mock = self._flush_attachment(5186717776, "ERR")
         self.assertNotIn("5186717776", handlers._chat_run_depth)
-        self.assertTrue(any("ERR" in (c.args[1] or "")
-                            for c in reply_mock.call_args_list))
+        self.assertTrue(any("ERR" in (t or "") for t in replies))
+        run_mock.assert_not_called()
 
-    def test_download_failure_indicator_was_queued_or_busy(self):
+    def test_download_failure_indicator_was_busy(self):
         # The indicator text follows the same counter: with an empty chat it
-        # must be "Думаю..." (the run itself is the only active one).
-        reply_mock = self._run_attachment(5186717777, "ERR")
-        first = reply_mock.call_args_list[0].args[1]
-        self.assertEqual(first, i18n.t("handlers.busy"))
+        # must be "Думаю..." (the package is the only active run).
+        replies, _ = self._flush_attachment(5186717777, "ERR")
+        self.assertEqual(replies[0], i18n.t("handlers.busy"))
+        self.assertIn(i18n.t("handlers.download_fail", kind="фото", e="ERR"),
+                      replies)
 
 
 if __name__ == "__main__":
