@@ -318,7 +318,34 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   one chat before the first run finishes used to resume-merge into the same
   session — one answer for both questions, the first left unanswered (issue
   seen 2026-12-30). The second run now waits; different chats stay parallel.
-  While queued, its indicator says `handlers.queued` instead of "working".
+- Fixed-window message buffering (0.30.0, owner spec): plain-text messages
+  (`on_chat` route, regular and sandbox alike) wait in a per-chat package
+  (`handlers._chat_buffers`) for a FIXED window of
+  `handlers.MESSAGE_BUFFER_WINDOW_SECONDS` (1.5 s, hard-coded like
+  `reply_context.MAX_QUOTE_DEPTH` — a guard, not a config value) counted from
+  the FIRST message; later messages join the package but never extend the
+  wait. On flush the package is merged into ONE prompt — one block per
+  message in arrival order, `[<locale prompt.message_header: N, author,
+  time>]` over each text (`_merge_package`; a LONE message's prompt goes
+  through unchanged) — and gets ONE agent run with ONE indicator. Reason:
+  sequential runs could invert arrival order (issue 01.01.2027 03:08:41: a
+  forward was answered before the question referencing it, against the
+  forward's own session). The flush task is registered in
+  `process._chat_run_tasks`, so `/stop`'s pre-launch path cancels a package
+  that has not launched yet (`_flush_chat_buffer` drops the buffer on
+  `CancelledError`). Attachments are NOT buffered (each keeps its own
+  pre-download indicator); the depth counter below keeps their queue honest.
+- Honest queue indicator (0.30.0): the indicator text is chosen from a
+  per-chat ACTIVE-RUN COUNTER (`handlers._chat_run_depth`), not from
+  `lock.locked()` — the old check ran an instant BEFORE `lock.acquire()`, so
+  two messages in one second both saw a free lock and both got "working"
+  (issue 01.01.2027 03:08:41). `_depth_bump` is synchronous and happens
+  BEFORE the indicator send (no await between bump and read — no race);
+  `_depth_drop` runs on every exit path (`_run_and_reply`'s `finally`, plus
+  each failure path of `_handle_attachment` that returns before the run).
+  depth > 1 → `handlers.queued` ("⏳ В очереди"), depth 1 →
+  `handlers.busy`. The pre-sent attachment indicator is bumped in
+  `_handle_attachment` and dropped by the run's `finally`.
 - Per-chat live-run registry (`process._chat_runs`, key = `session_key`):
   `handlers._run_and_reply` registers a `ChatRun` (task, start time, pid via
   `run_agent`'s `on_spawn`, last tool event via `on_event` +
@@ -409,14 +436,33 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 
 ### Library — Kurigram, NOT the official Pyrogram
 
-- The package is **kurigram**, installed from the `main` branch:
-  `kurigram @ git+https://github.com/kurigram-org/kurigram.git@main`
-- Requires **Python >=3.10** (the venv is currently on **3.14**). Won't install on 3.9.
-- Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
-- **Do NOT install the wheel `kurigram>=2.2.25`**: the release has **no** native
-  MTProto-proxy support (only `tg://socks`). Native `tg://proxy?...secret=ee`
-  (FakeTLS, SNI) — **only in the `main` branch**. Check:
+- The package is **kurigram** from PyPI, tracked at the LATEST RELEASE:
+  `requirements.txt` carries `kurigram>=2.2.28` (owner rule, 2027-01-01).
+  The `>=` floor means: a fresh venv (brew install/reinstall, new Cellar)
+  always gets the newest release, while an installed version satisfies the
+  floor — a broken new release cannot touch a RUNNING service, it lands only
+  on the next fresh install.
+- **The wheels DO carry the native MTProxy support** (verified 2027-01-01:
+  the 2.2.27 and 2.2.28 wheels both import and expose
+  `pyrogram.connection.proxy.MTProxy` on python3.12 — the older claim here
+  that the wheels lacked MTProxy was stale). The git branch is not required
+  for the proxy; it was only required while the wheels lacked it.
+- Incident 2027-01-01: the floating `@main` broke ("Layer 239" schema
+  update: `raw/base/__init__.py` imports `.model`, but `model.py` is missing;
+  current main is broken too — `raw/__init__.py` imports directories that no
+  longer exist) — every fresh install crash-looped. Fixed the same day,
+  inside one release cycle: first a pin to commit `d5f3bd82` (the last
+  production-verified one), then the latest-release scheme above replaced
+  that pin. The whole 0.30.x cycle was later squashed into a single v0.30.0
+  tag/release (owner decision, history rewrite). Upstream issue:
+  kurigram-org/kurigram#610.
+- **Fallback**: if a new release breaks fresh installs, pin
+  `kurigram==<last-known-good>` in requirements.txt — and verify in a
+  scratch venv first: `import pyrogram` +
   `from pyrogram.connection.proxy import MTProxy`.
+- Requires **Python >=3.10** (the dev venv is currently on **3.14**; the
+  brew service venv on **3.12**). Won't install on 3.9.
+- Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
 
 ### Telegram proxy (MTProxy / Web proxy) — no proxy-bridge
 

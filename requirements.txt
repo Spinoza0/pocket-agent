@@ -1,9 +1,18 @@
 # Telegram MTProto client (userbot) + a fast crypto engine.
-# Kurigram — a Pyrogram fork with native MTProto-proxy support:
+# Kurigram — a Pyrogram fork with native MTProxy-proxy support:
 # accepts the proxy as a "tg://proxy?server=...&port=...&secret=..." string, does
 # the FakeTLS handshake (ee-secret) itself and picks the TCPIntermediatePadded transport.
 # The package is named 'pyrogram', so imports stay `from pyrogram import ...`.
-kurigram @ git+https://github.com/kurigram-org/kurigram.git@main
+# Tracked at the LATEST RELEASE (owner rule, 2027-01-01): the >= floor lets
+# every fresh venv pick the newest wheel, while an already-installed version
+# satisfies the floor — a broken new release cannot break a RUNNING service,
+# it lands only on the next fresh install. (The floating `@main` used here
+# broke on 2027-01-01 — "Layer 239" schema update, `pyrogram.raw.base.model`
+# missing; a fresh install crash-looped. See AGENTS.md.) The 2.2.28 wheel is
+# verified: `import pyrogram` + `connection.proxy.MTProxy` on python3.12.
+# Fallback if a new release breaks fresh installs: pin `==<last-known-good>`
+# here (verify in a scratch venv first — see AGENTS.md).
+kurigram>=2.2.28
 TgCrypto>=1.2.5
 
 # For the MTProto proxy Kurigram works via python-socks
