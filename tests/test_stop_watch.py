@@ -9,7 +9,10 @@ and the 0.27.1 refinements:
 - /stop races: a task starting but not yet registered is cancelled, not
   "idle"; a process that already exited leaves the run unmarked so its
   clean answer is delivered; /stop during a model-retry pause breaks the
-  loop instead of launching the next attempt.
+  loop instead of launching the next attempt;
+- /watch races (0.30.1): a run dying while the heartbeat reply is in flight
+  is dropped instead of ticking forever; a live but not-yet-registered task
+  answers "starting up" instead of "no active run".
 
 Also: describe_event (live status parsing of both agents' stream lines),
 fmt_dur, proc_alive, the /stop inline-keyboard question, the callback
@@ -247,6 +250,43 @@ class TestWatchCommand(_CmdBase):
         self.assertFalse(run.watching)
         wm.delete.assert_awaited_once()
         self.assertEqual(self.reply.call_args.args[1], i18n.t("cmd.watch_off"))
+
+    def test_watch_race_run_died_during_reply(self):
+        # The run's finally landed while the heartbeat reply was in flight:
+        # the post-reply re-check must delete the just-sent message and never
+        # start the loop (it would tick forever for a dead run).
+        run = ChatRun(task=MagicMock(), started_at=time.monotonic(), gen=0,
+                       project="p1")
+        wm = SM(chat=SM(id=1), id=7, delete=AsyncMock())
+        with patch.object(commands, "get_run", side_effect=[run, None]), \
+             patch.object(commands, "_reply", AsyncMock(return_value=wm)):
+            self._run_command("/watch")
+        self.assertFalse(run.watching)
+        wm.delete.assert_awaited_once()
+        self.bg.assert_not_called()
+
+    def test_watch_pending_when_run_not_registered_yet(self):
+        # A live task with no registered run yet (buffer window / indicator /
+        # reply-context download / lock wait — the window /stop covers): the
+        # answer must be "starting up", not "no active run".
+        live = MagicMock()
+        live.done.return_value = False
+        process._chat_run_tasks["1"] = [live]
+        with patch.object(commands, "get_run", return_value=None):
+            self._run_command("/watch")
+        self.assertEqual(self.reply.call_args.args[1],
+                         i18n.t("cmd.watch_pending"))
+        self.bg.assert_not_called()
+
+    def test_watch_pending_ignores_done_tasks(self):
+        # A stale done task must not masquerade as a starting run.
+        done = MagicMock()
+        done.done.return_value = True
+        process._chat_run_tasks["1"] = [done]
+        with patch.object(commands, "get_run", return_value=None):
+            self._run_command("/watch")
+        self.assertEqual(self.reply.call_args.args[1], i18n.t("cmd.watch_idle"))
+        self.bg.assert_not_called()
 
 
 class TestStopAndReport(unittest.TestCase):
