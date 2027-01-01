@@ -58,6 +58,7 @@
   "handlers.alt_fail": "⚠️ The fallback argument set also failed — neither set answered.",
   "reply.context_header": "[Reply context]",
   "prompt.author_header": "Message from",
+  "prompt.message_header": "[Message {n} from: {author}, {time}]",
   "prompt.owner_tag": " — OWNER",
   "prompt.fwd_original": "original: ",
   "prompt.fwd_hidden": "hidden author ",

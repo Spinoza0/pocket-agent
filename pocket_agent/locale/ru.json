@@ -58,6 +58,7 @@
   "handlers.alt_fail": "⚠️ Запасной набор аргументов тоже не сработал — ни одна модель не ответила.",
   "reply.context_header": "[Контекст ответа]",
   "prompt.author_header": "Сообщение от",
+  "prompt.message_header": "[Сообщение {n} от: {author}, {time}]",
   "prompt.owner_tag": " — ВЛАДЕЛЕЦ",
   "prompt.fwd_original": "оригинал: ",
   "prompt.fwd_hidden": "скрытый автор ",

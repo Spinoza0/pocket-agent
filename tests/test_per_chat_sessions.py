@@ -176,12 +176,14 @@ class TestChatRunLock(unittest.TestCase):
 
 class TestQueueIndicator(unittest.TestCase):
     def test_busy_chat_shows_queue_indicator(self):
-        # A run queued behind a busy chat must say "in queue", not "working".
+        # A message arriving while a run of the same chat is active must say
+        # "in queue", not "working". The indicator reads the synchronous
+        # depth counter, not lock.locked() (owner rule, 2027-01-01: the old
+        # check ran before lock.acquire(), so two messages in one second both
+        # saw a free lock — issue 01.01.2027 03:08:41).
         from pocket_agent import i18n
 
         st = UserState(user_id=1)
-        lock = asyncio.Lock()
-        lock._locked = True  # a previous run of this chat is still going
         replies = []
 
         async def capture_reply(message, text, **kw):
@@ -191,20 +193,18 @@ class TestQueueIndicator(unittest.TestCase):
         async def fake_run(*a, **kw):
             return AgentResult(text="ok", session_id="s")
 
-        with patch.object(handlers, "_chat_lock", lambda k: lock), \
-             patch.object(handlers, "run_agent", fake_run), \
+        handlers._chat_locks.clear()
+        handlers._chat_run_depth["99"] = 1  # a previous run is still going
+        with patch.object(handlers, "run_agent", fake_run), \
              patch.object(handlers, "_reply", capture_reply), \
              patch.object(handlers, "_send_split", AsyncMock()), \
              patch.object(handlers, "_send_result_attachments", AsyncMock()), \
              patch.object(handlers, "store"):
-            async def scenario():
-                task = asyncio.create_task(handlers._run_and_reply(
-                    SM(delete_messages=AsyncMock()), _msg(99), st, "hi", []))
-                await asyncio.sleep(0.05)  # let the task reach lock.acquire()
-                lock.release()
-                await asyncio.wait_for(task, timeout=5)
-            asyncio.run(scenario())
+            asyncio.run(handlers._run_and_reply(
+                SM(delete_messages=AsyncMock()), _msg(99), st, "hi", []))
         self.assertEqual(replies[0], i18n.t("handlers.queued"))
+        # The run's own finally dropped its bump — the prior depth is intact.
+        self.assertEqual(handlers._chat_run_depth.get("99"), 1)
 
     def test_idle_chat_shows_working_indicator(self):
         from pocket_agent import i18n
@@ -220,6 +220,7 @@ class TestQueueIndicator(unittest.TestCase):
             return AgentResult(text="ok", session_id="s")
 
         handlers._chat_locks.clear()
+        handlers._chat_run_depth.clear()
         with patch.object(handlers, "run_agent", fake_run), \
              patch.object(handlers, "_reply", capture_reply), \
              patch.object(handlers, "_send_split", AsyncMock()), \
@@ -228,6 +229,8 @@ class TestQueueIndicator(unittest.TestCase):
             asyncio.run(handlers._run_and_reply(
                 SM(delete_messages=AsyncMock()), _msg(99), st, "hi", []))
         self.assertEqual(replies[0], i18n.t("handlers.busy"))
+        # The run left no residue in the counter.
+        self.assertNotIn("99", handlers._chat_run_depth)
 
 
 class TestAttachmentPromptRule(unittest.TestCase):
