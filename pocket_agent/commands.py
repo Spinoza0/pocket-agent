@@ -231,6 +231,13 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
         chat_key = session_key(message.chat.id, sandbox)
         run = get_run(chat_key)
         if run is None:
+            # Same pre-registration window /stop covers (see above): the task
+            # may be alive while the run is not registered yet (buffer window,
+            # indicator phase, reply-context download, lock wait) — say
+            # "starting up", not "no active run".
+            if any(not t.done() for t in _chat_run_tasks.get(chat_key, [])):
+                await _reply(message, i18n.t("cmd.watch_pending"))
+                return
             await _reply(message, i18n.t("cmd.watch_idle"))
             return
         if run.watching:
@@ -240,6 +247,13 @@ async def on_command(client, message: Message, text: str, sandbox: bool = False)
             return
         run.watching = True
         run.watch_msg = await _reply(message, _watch_line(run))
+        # The run may finish WHILE this reply is in flight — its finally would
+        # unregister it before the heartbeat starts, and the loop would then
+        # tick forever for a dead run. Re-check the registry and drop the orphan.
+        if get_run(chat_key) is not run:
+            run.watching = False
+            await _delete_watch_msg(run)
+            return
         run.watch_task = _start_bg(_watch_loop(run))
 
     else:
