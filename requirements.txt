@@ -3,7 +3,14 @@
 # accepts the proxy as a "tg://proxy?server=...&port=...&secret=..." string, does
 # the FakeTLS handshake (ee-secret) itself and picks the TCPIntermediatePadded transport.
 # The package is named 'pyrogram', so imports stay `from pyrogram import ...`.
-kurigram @ git+https://github.com/kurigram-org/kurigram.git@main
+# PINNED to a commit, not @main (issue 2027-01-01): the floating @main broke
+# on the "Layer 239" schema update — `pyrogram/raw/base/__init__.py` imports
+# `.model`, but `pyrogram/raw/base/model.py` is missing there, so
+# `import pyrogram` died at launch and the service crash-looped. This commit
+# is the last one verified in production (MTProxy: `connection.proxy.MTProxy`
+# present, the 0.29.0 service ran on it). To upgrade: install the new main
+# into a scratch venv, check `import pyrogram` + the proxy path, then re-pin.
+kurigram @ git+https://github.com/kurigram-org/kurigram.git@d5f3bd82204be01f23feeb8b82a6a08b16060c53
 TgCrypto>=1.2.5
 
 # For the MTProto proxy Kurigram works via python-socks
