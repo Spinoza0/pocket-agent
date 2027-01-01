@@ -8,6 +8,7 @@ import asyncio
 import logging
 import os
 import time
+from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
@@ -59,6 +60,137 @@ def _chat_lock(chat_key: str) -> asyncio.Lock:
         lock = asyncio.Lock()
         _chat_locks[chat_key] = lock
     return lock
+
+
+# Active-run counter per chat (owner spec, 2027-01-01). The indicator text
+# must reflect the REAL queue: the old check (lock.locked()) ran an instant
+# BEFORE lock.acquire(), so two messages arriving in one second both saw a
+# free lock and both got "Думаю..." (issue 01.01.2027 03:08:41). The bump is
+# synchronous and happens BEFORE the indicator send — no await between the
+# bump and the read, so the check cannot race — and the drop runs on every
+# exit path of the run.
+_chat_run_depth: dict[str, int] = {}
+
+
+def _depth_bump(chat_key: str) -> int:
+    """Count one run for the chat; return the new depth (sync, race-free)."""
+    d = _chat_run_depth.get(chat_key, 0) + 1
+    _chat_run_depth[chat_key] = d
+    return d
+
+
+def _depth_drop(chat_key: str) -> None:
+    """Remove one run from the chat counter (never goes below zero)."""
+    d = _chat_run_depth.get(chat_key, 0)
+    if d <= 1:
+        _chat_run_depth.pop(chat_key, None)
+    else:
+        _chat_run_depth[chat_key] = d - 1
+
+
+def _busy_text(depth: int) -> str:
+    """Indicator text for a run at the given queue depth: queued behind
+    another run, or thinking."""
+    return i18n.t("handlers.queued") if depth > 1 else i18n.t("handlers.busy")
+
+
+# Fixed buffering window (owner spec, 2027-01-01): messages arriving in the
+# same chat within this window are merged into ONE prompt and get ONE agent
+# run with ONE indicator. N sequential runs could invert arrival order (issue
+# 01.01.2027 03:08:41: a forward was answered before the question that
+# referenced it, against the wrong session). Hard-coded like
+# reply_context.MAX_QUOTE_DEPTH — a guard, not a setting.
+MESSAGE_BUFFER_WINDOW_SECONDS = 1.5
+
+# Per-chat pending packages: [(message, text, st, project_root, sandbox)] in
+# arrival order. The first message starts the window and its flush task;
+# later messages join the package but never extend the wait (fixed window,
+# not sliding).
+_chat_buffers: dict[str, list] = {}
+
+
+def _message_time(message) -> str:
+    """HH:MM:SS of a message in local time — for the package block headers."""
+    d = getattr(message, "date", None)
+    if d is None:
+        return ""
+    if isinstance(d, (int, float)):
+        d = datetime.fromtimestamp(d)
+    elif hasattr(d, "astimezone"):
+        d = d.astimezone()
+    return d.strftime("%H:%M:%S")
+
+
+def _merge_package(package: list) -> str:
+    """Merge a buffered package into one prompt.
+
+    One message — its text unchanged: a lone message must not gain block
+    markup. Several — one block per message in arrival order:
+
+        [<header: N, author, time>]
+        <text>
+
+    The header tells the agent whose words are whose and which came first
+    (owner spec format, mirroring the reply-context quote blocks).
+    """
+    if len(package) == 1:
+        return package[0][1]
+    blocks = []
+    for n, (message, text, _st, _root, _sandbox) in enumerate(package, 1):
+        header = i18n.t("prompt.message_header", n=n,
+                         author=author_label(message),
+                         time=_message_time(message))
+        blocks.append(f"{header}\n{text.strip()}")
+    return "\n\n".join(blocks)
+
+
+def _enqueue_for_window(client, chat_key: str, message, text: str,
+                         st, project_root: str, sandbox: bool):
+    """Buffer a message for the fixed window; the first message starts it.
+
+    The flush task is registered in _chat_run_tasks so /stop's pre-launch
+    path cancels a package that has not launched yet. The launch itself
+    reuses the st/project_root validated at buffer time — a re-entry into
+    on_chat would re-buffer and loop.
+    """
+    package = _chat_buffers.setdefault(chat_key, [])
+    package.append((message, text, st, project_root, sandbox))
+    if len(package) > 1:
+        return
+    task = _start_bg(_flush_chat_buffer(client, chat_key, sandbox))
+    if task is None:
+        return  # tests stub _start_bg without a task — nothing to track
+    tasks = _chat_run_tasks.setdefault(chat_key, [])
+    tasks.append(task)
+
+    def _forget(t):
+        try:
+            tasks.remove(t)
+        except ValueError:
+            pass
+
+    task.add_done_callback(_forget)
+
+
+async def _flush_chat_buffer(client, chat_key: str, sandbox: bool):
+    """Wait out the fixed window, then launch the chat's buffered package.
+
+    A /stop landing during the window cancels this task and drops the
+    package. The last message is the reply target: its reply context and
+    author block ride along with the merged prompt.
+    """
+    try:
+        await asyncio.sleep(MESSAGE_BUFFER_WINDOW_SECONDS)
+    except asyncio.CancelledError:
+        # /stop cancelled the pending package — do not run it.
+        _chat_buffers.pop(chat_key, None)
+        raise
+    package = _chat_buffers.pop(chat_key, None)
+    if not package:
+        return
+    _launch_run(client, package[-1][0], package[-1][2],
+                _merge_package(package), [],
+                cwd=package[-1][3], sandbox=sandbox)
 
 
 async def _send_busy_indicator(message, text: str):
@@ -341,9 +473,13 @@ async def on_chat(client, message: Message, text: str, sandbox: bool = False):
         # silent: if there's no attachments folder — go on silently to the agent.
         await _clear_attach(message, project_root, sandbox=sandbox, root=str(root), silent=True)
 
-    # We don't pass session_id — _run_and_reply resumes the chat's own stored
-    # session (UserState.chat_sessions, keyed by session_key), or starts a new one.
-    _launch_run(client, message, st, text, [], cwd=project_root, sandbox=sandbox)
+    # Fixed-window buffering (owner spec, 2027-01-01): messages arriving in
+    # this chat together become ONE prompt and ONE agent run with ONE
+    # indicator; a lone message just waits out the window and runs unchanged.
+    # The session is resolved inside _run_and_reply AFTER the chat lock, so
+    # the package continues the session the previous run just created.
+    _enqueue_for_window(client, session_key(message.chat.id, sandbox),
+                         message, text, st, project_root, sandbox)
 
 
 def _author_block(message: Message) -> str:
@@ -410,7 +546,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         busy_chat = busy.chat.id
         busy_msg_id = busy.id
     else:
-        busy_text = i18n.t("handlers.queued") if lock.locked() else i18n.t("handlers.busy")
+        # Bump BEFORE the send: no await between the bump and the read, so a
+        # run that starts in the same second cannot be missed by the queue
+        # check (issue 01.01.2027 03:08:41 — both messages saw a free lock).
+        busy_text = _busy_text(_depth_bump(chat_key))
         busy = await _send_busy_indicator(message, busy_text)
         busy_chat = busy.chat.id if busy else None
         busy_msg_id = busy.id if busy else None
@@ -440,12 +579,14 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                 image_paths = list(rctx.image_paths) + list(image_paths or [])
     except Exception:
         await _cleanup_busy()
+        _depth_drop(chat_key)
         raise
     # Remove the busy indicator if we are cancelled while waiting for the lock.
     try:
         await lock.acquire()
     except asyncio.CancelledError:
         await _cleanup_busy()
+        _depth_drop(chat_key)
         raise
     try:
         # Stale-resume fix: read the stored session only AFTER the lock. A
@@ -612,6 +753,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         # Safety net: any error path that skipped the explicit _cleanup_busy
         # above still removes the indicator (a no-op when already cleaned).
         await _cleanup_busy()
+        # The run is over — remove it from the chat's queue counter (the
+        # pre-sent indicator of _handle_attachment is counted here too: the
+        # bump happened there, the drop always happens here).
+        _depth_drop(chat_key)
         # Take the run out of the live registry and stop any /watch heartbeat.
         unregister_run(chat_key, run)
         if run.watch_task is not None and not run.watch_task.done():
@@ -741,9 +886,12 @@ async def _handle_attachment(
     # The "working" indicator goes out BEFORE the download: a large file takes
     # minutes over MTProto, and the user must see the bot is alive during it
     # (the same reason _run_and_reply sends it before collect_reply_context).
+    # Bump BEFORE the send (sync — no await between bump and read): the queue
+    # text must reflect runs started in the same second (issue 01.01.2027
+    # 03:08:41). The drop happens in _run_and_reply's finally on success; the
+    # failure paths below drop it themselves.
     chat_key = session_key(message.chat.id, sandbox)
-    busy_text = (i18n.t("handlers.queued") if _chat_lock(chat_key).locked()
-                 else i18n.t("handlers.busy"))
+    busy_text = _busy_text(_depth_bump(chat_key))
     busy = await _send_busy_indicator(message, busy_text)
 
     async def _drop_busy():
@@ -767,6 +915,7 @@ async def _handle_attachment(
         dl_err = await download_media_with_retry(client, message, attach_path)
         if dl_err:
             await _drop_busy()
+            _depth_drop(chat_key)
             await _reply(message, i18n.t("handlers.download_fail", kind=kind, e=dl_err))
             return
 
@@ -784,6 +933,7 @@ async def _handle_attachment(
             # The caption is a command (e.g. /status): handle it, the attachment is irrelevant.
             attach_path.unlink(missing_ok=True)
             await _drop_busy()
+            _depth_drop(chat_key)
             await on_command(client, message, caption, sandbox=sandbox)
             return
 
@@ -798,6 +948,7 @@ async def _handle_attachment(
         # Download failed or the task was cancelled (/stop): remove the
         # indicator before propagating, so a stale "working" never hangs around.
         await _drop_busy()
+        _depth_drop(chat_key)
         raise
 
 
