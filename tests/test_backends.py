@@ -298,11 +298,13 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
         big = self._file("big.jpg", 11 * 1024 * 1024)
         cmd = build_command("look", Path("/tmp"), image_paths=[big])
         self.assertNotIn("--file", cmd)
-        # The file is named in the prompt with its size and a read-it hint.
+        # The file is named in the prompt with its size; no processing recipes
+        # (platform-specific — the agent works them out itself).
         text = cmd[-1]
         self.assertIn(str(big), text)
         self.assertIn("11.0 MiB", text)
-        self.assertIn("shell tools", text)
+        self.assertIn("read them yourself", text)
+        self.assertNotIn("ffmpeg", text)
 
     def test_undersized_file_still_passed_via_file_flag(self):
         small = self._file("small.png", 512 * 1024)
@@ -331,9 +333,9 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
         cmd = build_command("", Path("/tmp"), image_paths=[big])
         self.assertNotIn("--file", cmd)
         self.assertIn(str(big), cmd[-1])
-        # A video is excluded by TYPE (not only by size) — the note carries the
-        # processing hint, not just the path.
-        self.assertIn("video", cmd[-1].lower())
+        # A video is excluded by TYPE (not only by size) — the note names it
+        # even though it would also fail the size check.
+        self.assertIn("NOT passed as files", cmd[-1])
 
     def test_missing_file_still_passed_via_file_flag(self):
         # stat fails (no such file) — keep the old behavior: pass --file and
@@ -382,8 +384,9 @@ class TestOpencodeAttachmentCategories(unittest.TestCase):
         self.assertNotIn("--file", cmd)
         text = cmd[-1]
         self.assertIn(str(v), text)
-        self.assertIn("video", text.lower())
-        self.assertIn("ffmpeg", text)
+        self.assertIn("NOT passed as files", text)
+        # The processing METHOD is deliberately absent — platform-specific.
+        self.assertNotIn("ffmpeg", text)
 
     def test_every_video_extension_excluded(self):
         for ext in (".mov", ".mkv", ".webm", ".avi", ".3gp", ".m4v"):
@@ -398,8 +401,8 @@ class TestOpencodeAttachmentCategories(unittest.TestCase):
         self.assertNotIn("--file", cmd)
         text = cmd[-1]
         self.assertIn(str(a), text)
-        self.assertIn("audio", text.lower())
-        self.assertIn("STT", text)
+        self.assertIn("NOT passed as files", text)
+        self.assertNotIn("STT", text)  # no platform-specific recipes
 
     def test_every_audio_extension_noted(self):
         for ext in (".opus", ".mp3", ".wav", ".m4a", ".flac", ".aac"):
@@ -426,19 +429,14 @@ class TestOpencodeAttachmentCategories(unittest.TestCase):
         self.assertEqual(cmd.count("--file"), 1)
         self.assertEqual(cmd[cmd.index("--file") + 1], str(jpg))
         text = cmd[-1]
-        self.assertIn(str(mp4), text)
-        self.assertIn(str(ogg), text)
-        self.assertIn(str(pdf), text)
-        self.assertIn("video", text.lower())
-        self.assertIn("STT", text)
-        self.assertIn("pdftotext", text)
+        for f in (mp4, ogg, pdf):
+            self.assertIn(str(f), text)
 
     def test_unknown_extension_goes_to_note(self):
         b = self._file("data.bin")
         cmd = build_command("look", Path("/tmp"), image_paths=[b])
         self.assertNotIn("--file", cmd)
         self.assertIn(str(b), cmd[-1])
-        self.assertIn("unknown type", cmd[-1])
 
 
 class TestClaudeAttachmentNotes(unittest.TestCase):
@@ -490,7 +488,7 @@ class TestClaudeAttachmentNotes(unittest.TestCase):
         prompt = self._prompt(cmd)
         self.assertNotIn(f"@{v}", prompt)
         self.assertIn(str(v), prompt)
-        self.assertIn("video", prompt.lower())
+        self.assertIn("NOT passed as files", prompt)
 
     def test_mixed_only_images_mentioned(self):
         jpg = self._file("i.jpg")
