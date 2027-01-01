@@ -42,6 +42,34 @@ class TestExtractFileMarkers(unittest.TestCase):
         self.assertIn("Here it is", text)
         self.assertIn("thanks", text)
 
+    def test_marker_in_code_block_ignored(self):
+        # Live false positive: the agent quoted a rule containing a marker
+        # example inside a fenced block — the bot tried to send a file for it.
+        text = "Правило:\n```\n[FILE: a.png]\n```\nГотово."
+        paths, clean = extract_file_markers(text)
+        self.assertEqual(paths, [])
+        self.assertIn("[FILE: a.png]", clean)
+
+    def test_real_marker_outside_code_block_still_captured(self):
+        text = "```\n[FILE: fake.png]\n```\nВот файл:\n[FILE: real.png]"
+        paths, clean = extract_file_markers(text)
+        self.assertEqual(paths, ["real.png"])
+        self.assertIn("[FILE: fake.png]", clean)
+        self.assertNotIn("[FILE: real.png]", clean)
+
+    def test_placeholder_paths_not_treated_as_files(self):
+        text = "маркер [FILE: ...] и [FILE: <path>] — примеры"
+        paths, clean = extract_file_markers(text)
+        self.assertEqual(paths, [])
+        self.assertEqual(clean, text)
+
+    def test_placeholder_and_real_marker_on_one_line(self):
+        text = "(маркер [FILE: ...]), а сам файл [FILE: out.png]"
+        paths, clean = extract_file_markers(text)
+        self.assertEqual(paths, ["out.png"])
+        self.assertIn("[FILE: ...]", clean)
+        self.assertNotIn("[FILE: out.png]", clean)
+
 
 class TestAttachmentKind(unittest.TestCase):
     def test_image(self):
