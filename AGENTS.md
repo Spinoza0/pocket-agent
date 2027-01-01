@@ -360,7 +360,16 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   the question text, a bad argument gets the full command list
   (`cmd.stop_usage`). `/watch` — a heartbeat editing ONE
   chat message every `commands.WATCH_HEARTBEAT_SECONDS`, deleted when the run
-  ends or turned off by a second `/watch`; `/status` — a live snapshot line.
+  ends or turned off by a second `/watch`. Two race guards (0.30.1): after the
+  heartbeat reply is sent the registry is re-checked — if the run's `finally`
+  landed while the reply was in flight, the just-sent message is deleted
+  instead of letting the heartbeat tick forever for a dead run; and when no
+  run is registered but `_chat_run_tasks` holds a live task (the same
+  pre-registration window /stop's pending check covers: buffer window,
+  indicator phase, reply-context download, lock wait), `/watch` answers
+  `cmd.watch_pending` ("the run is starting up") instead of `cmd.watch_idle`.
+  The unused `cmd.watch_on` key was removed; `cmd.watch_pending` added to both
+  locales. `/status` — a live snapshot line.
   `/kill` stays global and hard (SIGKILL everything). `_chat_run_tasks`
   (filled by `handlers._launch_run`) tracks running + queued tasks per chat so
   `/stop` can cancel a queue.

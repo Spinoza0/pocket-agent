@@ -200,7 +200,7 @@
   "cmd.stop_ask_text": "{queued} more message(s) are queued behind the current run. Reply with:\n• /stop current — stop only the current run\n• /stop all — stop the current run and the whole queue",
   "cmd.stop_usage": "Unknown command «{arg}». Available:\n• /stop — stop the current run (asks what to stop when a queue is present)\n• /stop current — stop only the current run\n• /stop all — stop the current run and the whole queue",
   "cmd.watch_idle": "There is no active run right now.",
-  "cmd.watch_on": "Watching enabled — I'll show the progress every minute.",
+  "cmd.watch_pending": "The run is starting up — it hasn't begun yet. Try /watch again in a few seconds.",
   "cmd.watch_off": "Watching disabled.",
   "cmd.watch_thinking": "agent is thinking",
   "cmd.watch_line": "⏳ Running {dur} | Project: {proj} | Last tool: {event} | Session: {sid}",
