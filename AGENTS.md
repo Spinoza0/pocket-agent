@@ -494,6 +494,50 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   Deleted ids are pruned from `chat_sessions` (`prune_chat_sessions`);
   entries pointing at sessions outside this root are kept.
 
+### Chat topic analysis (android_ru, ready-made pipeline)
+
+When a chat asks for a topic share of messages (e.g. "android
+development"), do NOT rebuild the pipeline. Run
+`~/.pocket-agent/classifiers/android_topic_report.sh <start> <end>`
+(dates `YYYY-MM-DD`, MSK, end exclusive). It fetches the chat history
+over the userbot session, pre-filters trivial messages, classifies the
+rest with the local LLM (parallel gufo requests, thinking disabled)
+and aggregates per 7-day chunk plus a total with an upper bound.
+Topic criteria: `~/.pocket-agent/classifiers/android_topic.md`;
+past runs: `android_topic_results_*.jsonl` in the same folder.
+The sandbox chat's own `AGENTS.md`
+(`~/.pocket-agent/sandbox/common/AGENTS.md`) carries the same pointer.
+
+### Guest-mode bot (Bot API 10.0) — optional second client
+
+- What: a SECOND bot account that any chat can summon with `@botname <text>`
+  (or by replying with `@botname`) WITHOUT adding it as a member — Telegram
+  Bot API 10.0 "Guest Mode" (May 2026). The bot receives the summon message
+  plus the quoted message (`reply_to_message`) and answers EXACTLY ONCE.
+- Enable: `GUEST_BOT_TOKEN` in `secrets.env`. Empty/unset — the guest client
+  is NOT started at all (owner requirement). A guest start failure never
+  takes the main userbot down (logged, service continues).
+- BotFather side: the Guest Chat Mode toggle must be ON in the BotFather web
+  app (Bot Settings), otherwise mentions never arrive. The bot's
+  `api_id`/`api_hash` are reused from the userbot config (kurigram needs them
+  for a fresh session handshake even for token-only bots).
+- Transport: kurigram 2.2.28 supports it natively — `UpdateBotGuestChatQuery`
+  is dispatched to `@app.on_guest_message` with a full `Message`
+  (`message.guest_query_id`, quoted content pre-parsed into the cache); the
+  answer goes through `app.answer_guest_query`. No extra library needed.
+- Access: by USER only (`ALLOWED_USERS`) — the chat is deliberately NOT
+  restricted, that is the point of guest mode.
+- Sessions: `guest_session_key(chat_id, user_id)` = `guest:<chat>:<user>` —
+  each (chat, user) pair continues its own conversation, separate from the
+  chat's regular session and from other users.
+- Delivery: the agent runs FIRST, then one `answer_guest_query` card carries
+  the result (the guest window is short). If the window expired or Telegram
+  errors — best-effort DM fallback to the summoning user. OPEN QUESTION: the
+  real window length is undocumented — a live test decides whether a
+  minutes-long run fits; if not, switch to marker-card + DM.
+- Limitation (v1): guest runs are registered under the guest key, so /watch
+  and /stop typed in the owner's own chats do not see them.
+
 ### Library — Kurigram, NOT the official Pyrogram
 
 - The package is **kurigram** from PyPI, tracked at the LATEST RELEASE:

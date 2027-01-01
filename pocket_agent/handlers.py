@@ -7,18 +7,19 @@ The central "orchestrator" tying together project work (commands), attachments
 import asyncio
 import logging
 import os
+import re
 import time
 from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
-from pyrogram.types import Message
+from pyrogram.types import InlineQueryResultArticle, InputTextMessageContent, Message
 
 from . import config, i18n
 
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
-from .sessions import session_key, store
+from .sessions import guest_session_key, session_key, store
 from .access import _allowed, _author, _forward_author_allowed, _is_allowed_user, author_label
 from .process import (
     _active_tasks,
@@ -601,6 +602,121 @@ def _with_author_block(prompt: str, message: Message) -> str:
     if prompt.strip().lower() == "/clear":
         return prompt
     return _author_block(message) + "\n" + prompt
+
+
+async def on_guest_message(client, message: Message):
+    """Handle a guest-mode @mention (Bot API 10.0, May 2026).
+
+    Any chat can summon the guest bot with "@botname <text>" — or by replying
+    to a message with "@botname" — WITHOUT adding the bot as a member. Kurigram
+    delivers it as a guest message: a full Message plus the quoted message in
+    reply_to_message (reference_messages are pre-parsed into the cache), and
+    message.guest_query_id for the one-shot answer.
+
+    Access is by USER only (ALLOWED_USERS) — the chat is deliberately NOT
+    restricted: that is the whole point of guest mode. The agent runs first
+    (the guest window is short, so the single answer must carry the result);
+    if answer_guest_query fails (window expired, Telegram error) — best-effort
+    DM to the user as a fallback.
+
+    Limitation (v1): the run is registered under the guest key
+    ("guest:<chat>:<user>"), so /watch and /stop typed in the owner's own
+    chats do not see it.
+    """
+    if is_bot_message(message):
+        return
+    if mark_seen(message):
+        return
+    user_id = _author(message)
+    if not _is_allowed_user(user_id):
+        return
+
+    gkey = guest_session_key(message.chat.id, user_id)
+
+    # The client includes the "@botname" trigger in the message text — strip
+    # the leading mention so the agent gets a clean prompt.
+    text = (message.text or message.caption or "").strip()
+    text = re.sub(r"^\s*@[A-Za-z0-9_]+\s*", "", text, count=1).strip()
+
+    async def _answer(txt: str):
+        """Deliver the single guest answer; DM fallback when the window is gone."""
+        try:
+            await client.answer_guest_query(
+                message.guest_query_id,
+                InlineQueryResultArticle(
+                    id=f"guest-{message.id}",
+                    title=i18n.t("handlers.guest_card_title"),
+                    input_message_content=InputTextMessageContent(txt[:4096]),
+                ),
+            )
+        except Exception as e:
+            logger.warning("Guest answer failed (%s) — falling back to DM", e)
+            try:
+                await client.send_message(user_id, txt)
+            except Exception as e2:
+                logger.error("Guest delivery failed both ways: %s / %s", e, e2)
+
+    if not text and getattr(message, "reply_to_message", None) is None:
+        await _answer(i18n.t("handlers.guest_need_text"))
+        return
+
+    st = store.get_or_init(user_id)
+    project = Path(st.project_root or config.PROJECTS_ROOT)
+    set_active_cwd(str(project))
+    prompt = _with_author_block(text or i18n.t("handlers.guest_quote_only"), message)
+
+    # Quoted content (reply context) — same machinery as the regular chat path.
+    # A failed quote download is context, not a hard requirement: run without it.
+    image_paths = []
+    try:
+        if getattr(message, "reply_to_message", None) is not None:
+            rctx = await collect_reply_context(message, project)
+            if rctx.text_block:
+                prompt = rctx.text_block + "\n" + prompt
+            if rctx.image_paths:
+                image_paths = list(rctx.image_paths)
+    except Exception as e:
+        logger.warning("Guest reply-context download failed: %s", e)
+
+    # Serialize runs of the same (chat, user) pair — same discipline as chats.
+    lock = _chat_lock(gkey)
+    gen = current_run_gen(gkey)
+    run = register_run(gkey, asyncio.current_task(), project=project.name, gen=gen)
+    try:
+        await lock.acquire()
+        try:
+            result = await run_agent(
+                prompt,
+                cwd=project,
+                resume_session_id=st.chat_sessions.get(gkey),
+                image_paths=image_paths or None,
+                proc_registry=_bot_proc_pids,
+            )
+            # Remember the session this pair just used (same revival guard as
+            # the regular path: skip the write-back if the key was reset while
+            # the run was in flight).
+            if result.session_id and current_run_gen(gkey) == gen:
+                st.chat_sessions[gkey] = result.session_id
+                store.update(st)
+            if _is_run_error(result):
+                logger.error("Guest agent run error (exit=%s): %s",
+                             result.exit_code, (result.text or "").strip()[:1000])
+            attach_paths, ans = extract_file_markers(result.text or "")
+            if not ans.strip() and not attach_paths:
+                ans = i18n.t("handlers.empty_response")
+            if attach_paths:
+                ans = ans + "\n" + i18n.t("handlers.guest_attach_note",
+                                          paths=", ".join(attach_paths))
+            await _answer(ans)
+        finally:
+            lock.release()
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        logger.exception("Guest run failed")
+        await _answer(i18n.t("handlers.error", e=e))
+    finally:
+        unregister_run(gkey, run)
 
 
 async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_session_id=None, cwd=None, sandbox: bool = False, busy=None):

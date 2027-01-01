@@ -18,7 +18,7 @@ from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_loggin
 from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
 from .process import _active_tasks, acquire_single_instance
-from .handlers import on_all_message
+from .handlers import on_all_message, on_guest_message
 
 
 def _restore_terminal() -> None:
@@ -164,6 +164,25 @@ def _build_client(use_proxy: bool = True) -> Client:
         _sms_first_send_phone_number_code, client
     )
     return client
+
+
+def _build_guest_client(use_proxy: bool) -> Client:
+    """Guest-mode bot client (Bot API 10.0): token-only sign-in.
+
+    A bot account needs no phone number; the app-level API_ID/API_HASH are
+    reused from the userbot config — kurigram requires them for a fresh
+    session handshake even for bots. Same proxy and single-worker discipline
+    as the userbot client.
+    """
+    return Client(
+        name="pocket-agent-guest",
+        workdir=str(config.DATA_DIR),
+        bot_token=config.GUEST_BOT_TOKEN,
+        api_id=config.API_ID,
+        api_hash=config.API_HASH,
+        proxy=(config.PROXY or None) if use_proxy else None,
+        workers=1,
+    )
 
 
 async def _with_timeout(coro, timeout):
@@ -432,6 +451,23 @@ async def main():
     except Exception as e:
         logger.warning("Could not identify the owner account: %s", _friendly(str(e)))
 
+    # Guest-mode bot (Bot API 10.0): a SECOND client that starts ONLY when
+    # GUEST_BOT_TOKEN is set (owner requirement: no token — no guest client).
+    # A guest failure must not take the main userbot down: log and continue.
+    guest_app = None
+    if config.GUEST_BOT_TOKEN:
+        try:
+            guest_app = _build_guest_client(use_proxy)
+            guest_app.on_guest_message(on_guest_message)
+            await _start_with_retry(guest_app)
+            log_line(i18n.t("client.guest_started"))
+        except Exception as e:
+            guest_app = None
+            logger.warning("Guest bot failed to start: %s", _friendly(str(e)))
+            log_line(i18n.t("client.guest_start_failed", friendly=_friendly(str(e))))
+    else:
+        log_line(i18n.t("client.guest_disabled"))
+
     logger.info("Bot running and working (in %s)", config.SANDBOX_ROOT)
     log_line(i18n.t("client.running"))
     # The hint says "Ctrl+C in this window" — meaningless under a service,
@@ -452,4 +488,9 @@ async def main():
         # the agent) and silence Pyrogram. Otherwise asyncio.run can't finish the
         # event loop while those tasks are alive, and Ctrl+C "doesn't work".
         logger.info("Bot stopped")
+        if guest_app is not None:
+            try:
+                await guest_app.stop()
+            except Exception:
+                pass
         await _shutdown(app)

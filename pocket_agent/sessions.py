@@ -32,6 +32,16 @@ def session_key(chat_id: int, sandbox: bool = False) -> str:
     return f"{base}:sandbox" if sandbox else base
 
 
+def guest_session_key(chat_id: int, user_id: int) -> str:
+    """Session key for guest-mode runs: per (chat, user) pair.
+
+    Owner rule (2027-01-01): a guest summon continues the pair's own
+    conversation, separate from the chat's regular session and from other
+    users' sessions in the same chat.
+    """
+    return f"guest:{chat_id}:{user_id}"
+
+
 @dataclass
 class UserState:
     user_id: int

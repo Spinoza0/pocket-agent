@@ -97,6 +97,15 @@ API_HASH: str = os.getenv("API_HASH", "")
 # Phone number of the account the bot runs under (format +7XXXXXXXXXX)
 PHONE: str = os.getenv("PHONE", "")
 
+# Guest-mode bot (Bot API 10.0, May 2026): a SECOND bot account that any chat
+# can summon with "@botname <text>" without adding it as a member. Empty or
+# unset — the guest client is NOT started at all (owner requirement). Token:
+# @BotFather; the Guest Chat Mode toggle must be enabled in the BotFather web
+# app (Bot Settings), otherwise mentions never arrive. Lives in secrets.env
+# alongside API_ID/API_HASH — those app-level values are reused for the bot's
+# MTProto handshake (kurigram requires them for a fresh session).
+GUEST_BOT_TOKEN: str = os.getenv("GUEST_BOT_TOKEN", "")
+
 # MTProto client session file name (the .session is stored in DATA_DIR)
 SESSION_NAME: str = os.getenv("SESSION_NAME", "pocket-agent")
 
