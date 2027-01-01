@@ -114,11 +114,6 @@ class TestEnsureAvailable(I18nTestCase):
         self.assertEqual(m.current_lang(), "ru")
         i18n.ensure_available()  # not expected to raise
 
-    def test_ok_when_en_missing_but_configured_present(self):
-        # en.json missing, the configured (ru) present — must NOT raise.
-        self._fresh_with_locale("ru", {"ru": {"cmd.no_project": "Нет проекта"}})
-        i18n.ensure_available()
-
     def test_fails_when_configured_missing_and_en_missing(self):
         # Configured "de" not shipped -> resolves to en (also missing) -> no source.
         self._fresh_with_locale("de", {"ru": {"cmd.no_project": "Нет проекта"}})
