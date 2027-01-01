@@ -323,9 +323,12 @@ async def main():
     # raw mode, so an interactive input() echoes "y^M" instead of a line. Reset
     # the terminal to canonical mode before we ever prompt the user.
     _restore_terminal()
-    # Second-instance guard: if the bot is already running — exit without starting.
+    # Second-instance guard: if the bot is already running — exit without
+    # starting. Exit code 1, not 0: under a service (Restart=on-failure or a
+    # manual restart) a lock-blocked exit must look like a failure, otherwise
+    # systemd considers the service stopped normally and never retries.
     if not acquire_single_instance():
-        return
+        sys.exit(1)
 
     # Logging: every log record — bot events and Pyrogram connection errors/
     # retries — goes to stderr, which under a service the system journal
