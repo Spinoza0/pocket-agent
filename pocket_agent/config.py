@@ -337,7 +337,11 @@ AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
 # Complements AGENT_TIMEOUT_SECONDS: a run that keeps writing forever (a retry
 # loop on a flaky site, a toolchain loop) never trips the idle limit — only
 # this one does. 0 = no limit.
-AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "10800"))
+# 7200 (2 h) = twice the longest verified legitimate run (~60 min of real
+# parallel work, journal 2026-12-31 14:42). Was 10800 — raised after that
+# false kill with a ×3 margin; ×2 is enough. Must stay ABOVE
+# TOOL_RUN_LIMIT_SECONDS (see below).
+AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "7200"))
 
 # Idle-timeout exemption window for a tool that is genuinely still working
 # (sec). The agent stream only reports a tool when it FINISHES, so a single
@@ -346,7 +350,11 @@ AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "10800"))
 # latest tool part is still "running" and started less than this window ago,
 # the run gets the remaining grace instead of the kill. 0 = no exemption
 # (old behaviour: idle always kills).
-TOOL_RUN_LIMIT_SECONDS: int = int(os.getenv("TOOL_RUN_LIMIT_SECONDS", "1800"))
+# 3600 (1 h) covers the longest verified legitimate blocking tool (2400 s
+# journalctl-monitoring loop, 2026-12-31 14:00). A 30-min window would have
+# killed that run BEFORE the wall-clock cap did. Must stay BELOW
+# AGENT_MAX_RUN_SECONDS.
+TOOL_RUN_LIMIT_SECONDS: int = int(os.getenv("TOOL_RUN_LIMIT_SECONDS", "3600"))
 
 # Long-task rule for the agent's system prompt: keep long work visible to the
 # idle timer (background + periodic polling), so real work is not cut by the
