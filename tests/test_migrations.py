@@ -45,8 +45,9 @@ class TestMigrations(unittest.TestCase):
         self.assertEqual(first, second)
 
     def test_missing_file_is_noop(self):
-        mig.run_migrations(self.dir / "nope.env")
-        # nothing raised, nothing written
+        missing = self.dir / "nope.env"
+        mig.run_migrations(missing)
+        self.assertFalse(missing.exists())
 
     def test_promote_env_legacy(self):
         with mock.patch.dict(os.environ, {"MT_PROXY": "tg://proxy?server=x&secret=00"},

@@ -485,6 +485,15 @@ def _read_proxy_log(proc_pid: int) -> str:
 # A marker line the agent prints in its answer for each file to send back as an
 # attachment (see config.ATTACHMENT_SYSTEM_PROMPT).
 _FILE_MARKER_RE = re.compile(r"\[FILE:\s*(.+?)\]")
+# Fenced code block delimiter (``` or ~~~) — markers quoted inside a fence are
+# examples, not real attachments.
+_FENCE_RE = re.compile(r"^\s*(?:```|~~~)")
+# A placeholder path, not a file: "...", "..", "…", "<path>", "<relative-path...>"
+_PLACEHOLDER_RE = re.compile(r"^(?:\.{2,}|…|<[^>]*>)$")
+
+
+def _is_placeholder_path(raw: str) -> bool:
+    return bool(_PLACEHOLDER_RE.match(raw.strip()))
 
 
 def extract_file_markers(text: str) -> tuple[list[str], str]:
@@ -493,17 +502,36 @@ def extract_file_markers(text: str) -> tuple[list[str], str]:
     Returns (paths, clean_text): every "[FILE: <path>]" is captured (trimmed) and
     its marker line removed from the text that is shown to the user. A path may be
     a relative one (resolved against the working dir by the caller).
+
+    Two kinds of false positives are ignored, both seen live:
+    - markers inside fenced code blocks (``` ... ```): quoted examples;
+    - placeholder paths like "[FILE: ...]" or "[FILE: <path>]": documentation
+      snippets the agent quotes verbatim. They stay in the visible text.
     """
     if not text:
         return [], text or ""
     paths: list[str] = []
     clean_lines: list[str] = []
+    in_fence = False
     for line in text.splitlines():
-        found = list(_FILE_MARKER_RE.findall(line))
-        if found:
-            paths.extend(p.strip() for p in found)
-            # Drop the marker portion but keep any surrounding text of the line.
-            rest = _FILE_MARKER_RE.sub("", line).strip()
+        if _FENCE_RE.match(line):
+            in_fence = not in_fence
+            clean_lines.append(line)
+            continue
+        if in_fence:
+            clean_lines.append(line)
+            continue
+        real = [
+            p for p in _FILE_MARKER_RE.findall(line)
+            if not _is_placeholder_path(p)
+        ]
+        if real:
+            paths.extend(p.strip() for p in real)
+            # Drop the real markers but keep placeholders and surrounding text.
+            rest = _FILE_MARKER_RE.sub(
+                lambda m: "" if not _is_placeholder_path(m.group(1)) else m.group(0),
+                line,
+            ).strip()
             if rest:
                 clean_lines.append(rest)
         else:
