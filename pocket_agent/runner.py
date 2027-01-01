@@ -88,10 +88,15 @@ def _latest_tool_state(session_id: str) -> Optional[dict]:
     """
     try:
         with sqlite3.connect(f"file:{config.OPENCODE_DB}?mode=ro", timeout=2) as db:
+            # time_created, NOT ordinal: ordinal is the part's position inside
+            # its own message (many parts share ordinal=1, one message's last
+            # part can outrank newer ones), so ORDER BY ordinal alone returns
+            # an arbitrary stale part — observed 2027-01-01: /watch kept
+            # showing a 3.5-hour-old text part.
             row = db.execute(
                 "SELECT data FROM session_part "
                 "WHERE session_id = ? AND type = 'tool' "
-                "ORDER BY ordinal DESC LIMIT 1",
+                "ORDER BY time_created DESC, ordinal DESC LIMIT 1",
                 (session_id,),
             ).fetchone()
         if not row:
