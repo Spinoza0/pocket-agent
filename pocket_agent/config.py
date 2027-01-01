@@ -339,6 +339,37 @@ AGENT_TIMEOUT_SECONDS: int = int(os.getenv("AGENT_TIMEOUT_SECONDS", "600"))
 # this one does. 0 = no limit.
 AGENT_MAX_RUN_SECONDS: int = int(os.getenv("AGENT_MAX_RUN_SECONDS", "10800"))
 
+# Idle-timeout exemption window for a tool that is genuinely still working
+# (sec). The agent stream only reports a tool when it FINISHES, so a single
+# blocking tool longer than AGENT_TIMEOUT_SECONDS looks exactly like a hang.
+# Before killing such a run we check the opencode database: if the session's
+# latest tool part is still "running" and started less than this window ago,
+# the run gets the remaining grace instead of the kill. 0 = no exemption
+# (old behaviour: idle always kills).
+TOOL_RUN_LIMIT_SECONDS: int = int(os.getenv("TOOL_RUN_LIMIT_SECONDS", "1800"))
+
+# Long-task rule for the agent's system prompt: keep long work visible to the
+# idle timer (background + periodic polling), so real work is not cut by the
+# no-output timeout. Merged into every call (see backends._system_prompt).
+LONG_TASK_SYSTEM_PROMPT: str = (
+    os.getenv("LONG_TASK_SYSTEM_PROMPT", "").strip()
+    or f"Long-running work rule. The bot kills a run that produces no output "
+       f"for {AGENT_TIMEOUT_SECONDS // 60} minutes. Never let one blocking "
+       f"tool call stay silent for more than {AGENT_TIMEOUT_SECONDS // 60 - 2} "
+       f"minutes: if a task needs longer, run it in the background (shell tool "
+       f"with background=true) and poll its progress every 2-5 minutes — every "
+       f"poll must produce visible output, which keeps the run alive. While "
+       f"long work continues, emit short progress lines instead of going silent."
+)
+
+# opencode's own database — read-only source of truth for whether the session's
+# latest tool is still running (TOOL_RUN_LIMIT_SECONDS exemption) and for the
+# interrupt on timeout (runner._interrupt_server_session goes through the CLI).
+OPENCODE_DB: Path = (
+    Path(os.getenv("XDG_DATA_HOME", "").strip() or (Path.home() / ".local/share"))
+    / "opencode" / "opencode.db"
+)
+
 # Grace period (sec) between the SIGINT that /stop sends to the agent process
 # and the SIGKILL that follows if it is still alive. 0 — kill immediately.
 STOP_GRACE_SECONDS: int = int(os.getenv("STOP_GRACE_SECONDS", "30"))
