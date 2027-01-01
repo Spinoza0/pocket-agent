@@ -318,29 +318,39 @@ def _one_line(text: str, limit: int) -> str:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
-def _watch_extra(session_id: str) -> dict:
+def _watch_extra(session_id: str, since_ms: float = 0.0) -> dict:
     """Latest tool part, latest agent text and tool counts for a session.
 
-    Returns {} on any problem (no id, missing/locked/corrupt DB, malformed
-    rows); the caller then falls back to the plain single-line format.
+    Ordered by time_created, NOT ordinal: ordinal is the part's position
+    inside its own message, so ordinal-only ordering returns a stale part
+    (observed 2027-01-01: /watch showed a 3.5-hour-old text part forever).
+
+    since_ms > 0 scopes everything to the CURRENT run: a long-lived chat
+    session keeps parts from earlier tasks, and those confuses more than
+    helps. Returns {} on any problem (no id, missing/locked/corrupt DB,
+    malformed rows); the caller then falls back to the plain single-line
+    format.
     """
     out: dict = {}
     if not session_id:
         return out
+    parts_q = ("SELECT type, data FROM session_part "
+               "WHERE session_id = ? AND type IN ('tool', 'text') ")
+    counts_q = ("SELECT COUNT(*), "
+                "COALESCE(SUM(json_extract(data, '$.state.status') = 'error'), 0) "
+                "FROM session_part WHERE session_id = ? AND type = 'tool' ")
+    params: list = [session_id]
+    if since_ms > 0:
+        parts_q += "AND time_created >= ? "
+        counts_q += "AND time_created >= ? "
+        params.append(since_ms)
     try:
         with sqlite3.connect(f"file:{config.OPENCODE_DB}?mode=ro", timeout=2) as db:
             rows = db.execute(
-                "SELECT type, data FROM session_part "
-                "WHERE session_id = ? AND type IN ('tool', 'text') "
-                "ORDER BY ordinal DESC LIMIT 60",
-                (session_id,),
+                parts_q + "ORDER BY time_created DESC, ordinal DESC LIMIT 60",
+                params,
             ).fetchall()
-            counts = db.execute(
-                "SELECT COUNT(*), "
-                "COALESCE(SUM(json_extract(data, '$.state.status') = 'error'), 0) "
-                "FROM session_part WHERE session_id = ? AND type = 'tool'",
-                (session_id,),
-            ).fetchone()
+            counts = db.execute(counts_q, params).fetchone()
     except Exception:
         return out
     try:
@@ -370,7 +380,11 @@ def _watch_line(run) -> str:
         "proj": run.project or i18n.t("cmd.name_not_selected"),
         "sid": run.session_id or "(new)",
     }
-    extra = _watch_extra(run.session_id or "")
+    # Epoch-ms of this run's start: scope the DB query to the current run,
+    # so parts from earlier tasks in the same chat session never surface
+    # (observed 2027-01-01: a 3.5-hour-old progress text kept showing).
+    run_start_ms = (time.time() - (time.monotonic() - run.started_at)) * 1000
+    extra = _watch_extra(run.session_id or "", since_ms=run_start_ms)
     tool = extra.get("tool")
     text = extra.get("text")
     if not tool and not text:

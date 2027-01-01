@@ -17,6 +17,9 @@ ses_d2f19ff43ffe...):
 """
 
 import asyncio
+import json
+import os
+import sqlite3
 import sys
 import tempfile
 import time
@@ -35,6 +38,34 @@ def _tool_state(status: str, created_ms: float) -> dict:
     return {"type": "tool", "name": "shell",
             "state": {"status": status, "input": {"command": "sleep 300"}},
             "time": {"created": created_ms}}
+
+
+class TestLatestToolStateOrdering(unittest.TestCase):
+    """The DB query must order by time_created, not ordinal: ordinal is the
+    part's position inside its own message (many parts share ordinal=1, one
+    message's last part can outrank newer ones), so ordinal-only ordering
+    returns an arbitrary stale part. Observed 2027-01-01: /watch kept
+    showing a 3.5-hour-old part; the grace check had the same blind spot."""
+
+    def test_newest_by_time_wins_over_high_ordinal(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "opencode.db")
+            db = sqlite3.connect(path)
+            db.execute("CREATE TABLE session_part (message_id TEXT, "
+                       "session_id TEXT, ordinal INTEGER, type TEXT, "
+                       "data TEXT, time_created INTEGER)")
+            db.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?)",
+                       ("m1", "ses_order", 50, "tool",
+                        json.dumps(_tool_state("completed", 1000)), 1000))
+            db.execute("INSERT INTO session_part VALUES (?,?,?,?,?,?)",
+                       ("m2", "ses_order", 1, "tool",
+                        json.dumps(_tool_state("running", 2000)), 2000))
+            db.commit()
+            db.close()
+            with patch.object(config, "OPENCODE_DB", path):
+                state = runner._latest_tool_state("ses_order")
+        self.assertIsNotNone(state)
+        self.assertEqual(state["state"]["status"], "running")
 
 
 class TestToolGrace(unittest.TestCase):
