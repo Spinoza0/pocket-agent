@@ -268,8 +268,11 @@ def _opencode_latest_session(cwd: Path) -> Optional[str]:
 
 # `opencode run --file` rejects files larger than 10 MiB outright (exit 1,
 # "Cannot attach a directory, special file, or file larger than 10 MiB: ..."),
-# which killed the whole agent run (issue seen 2026-12-31). Such files are
-# named in the prompt text instead — the agent reads them from disk itself.
+# which kills the whole agent run (issue seen 2026-12-31 with a quoted video;
+# the 2027-01-01 attachment matrix confirmed it for images too — an 87 MiB
+# PNG). The check runs for IMAGES only — non-images are excluded from --file
+# by TYPE before it (the unified attachment rule, AGENTS.md) and get the
+# minimal note instead.
 _OPENCODE_FILE_MAX_BYTES = 10 * 1024 * 1024
 
 
