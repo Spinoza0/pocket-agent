@@ -130,6 +130,7 @@ class TestBuildCommand(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "claude"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "LONG_TASK_SYSTEM_PROMPT", ""),
             patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
@@ -168,7 +169,8 @@ class TestBuildCommand(unittest.TestCase):
 
     def test_system_prompt_added_when_set(self):
         cmd = build_command("prompt", Path("/tmp"), None)
-        if config.AGENT_SYSTEM_PROMPT or config.ATTACHMENT_SYSTEM_PROMPT or config.AGENT_GENDER:
+        if (config.AGENT_SYSTEM_PROMPT or config.ATTACHMENT_SYSTEM_PROMPT
+                or config.LONG_TASK_SYSTEM_PROMPT or config.AGENT_GENDER):
             # All system prompts are merged into ONE append flag — the CLI keeps
             # only the last --append-system-prompt and drops the earlier ones.
             self.assertEqual(cmd.count("--append-system-prompt"), 1)
@@ -177,6 +179,8 @@ class TestBuildCommand(unittest.TestCase):
                 self.assertIn(config.AGENT_SYSTEM_PROMPT, joined)
             if config.ATTACHMENT_SYSTEM_PROMPT:
                 self.assertIn(config.ATTACHMENT_SYSTEM_PROMPT, joined)
+            if config.LONG_TASK_SYSTEM_PROMPT:
+                self.assertIn(config.LONG_TASK_SYSTEM_PROMPT, joined)
         else:
             self.assertNotIn("--append-system-prompt", cmd)
 
@@ -205,6 +209,7 @@ class TestOpencodeBuildCommand(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "opencode"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "LONG_TASK_SYSTEM_PROMPT", ""),
             patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
@@ -276,6 +281,7 @@ class TestOpencodeOversizedFiles(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "opencode"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "LONG_TASK_SYSTEM_PROMPT", ""),
             patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
@@ -361,6 +367,7 @@ class TestOpencodeAttachmentCategories(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "opencode"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "LONG_TASK_SYSTEM_PROMPT", ""),
             patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
@@ -452,6 +459,7 @@ class TestClaudeAttachmentNotes(unittest.TestCase):
             patch.object(config, "AGENT_COMMAND", "claude"),
             patch.object(config, "AGENT_SYSTEM_PROMPT", ""),
             patch.object(config, "ATTACHMENT_SYSTEM_PROMPT", ""),
+            patch.object(config, "LONG_TASK_SYSTEM_PROMPT", ""),
             patch.object(config, "QUOTE_CONTEXT_SYSTEM_PROMPT", ""),
             patch.object(config, "AGENT_GENDER", ""),
         ]
