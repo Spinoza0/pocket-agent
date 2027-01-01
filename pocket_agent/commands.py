@@ -7,6 +7,9 @@ from handlers (plain "/clear" stays an agent prompt).
 """
 
 import asyncio
+import json
+import re
+import sqlite3
 import time
 from pathlib import Path
 
@@ -274,8 +277,137 @@ def _watch_fields(run) -> dict:
     }
 
 
+# --- /watch enrichment -----------------------------------------------------
+# The agent stream reports a tool only when it FINISHES, so "Последний
+# инструмент: shell" says nothing about what is happening right now. The
+# opencode database is the only live source: the latest tool part (name,
+# status, command, start time), the agent's latest progress text, and tool
+# counts. Read-only and fail-safe — /watch must never break a run.
+
+_WATCH_SECRET_PATTERNS = (
+    # Provider-style keys: sk-ant-api03-... and friends.
+    (re.compile(r"sk-[A-Za-z0-9_-]{8,}"), "sk-***"),
+    # HTTP auth headers with the token inline. The negative lookahead keeps
+    # an already-masked sk-*** value visible (Bearer sk-***) instead of
+    # double-masking it; \S+ stops at whitespace only.
+    (re.compile(r"(Bearer\s+)(?!sk-)\S+"), r"\1***"),
+    # URL query parameters carrying a secret (?secret=... or &secret=...).
+    (re.compile(r"([?&]secret=)[0-9a-f]{8,}"), r"\1***"),
+)
+
+_WATCH_TOOL_LIMIT = 100   # max chars of a tool command shown in /watch
+_WATCH_TEXT_LIMIT = 90    # max chars of the agent progress line shown
+
+_TOOL_STATUS_KEY = {
+    "running": "cmd.watch_status_running",
+    "completed": "cmd.watch_status_completed",
+    "error": "cmd.watch_status_error",
+}
+
+
+def _mask_secrets(text: str) -> str:
+    """Mask secret-looking values in text before it is shown in a chat."""
+    for pat, repl in _WATCH_SECRET_PATTERNS:
+        text = pat.sub(repl, text)
+    return text
+
+
+def _one_line(text: str, limit: int) -> str:
+    """Collapse whitespace and truncate for a single-line display."""
+    text = " ".join(text.split())
+    return text if len(text) <= limit else text[:limit] + "…"
+
+
+def _watch_extra(session_id: str) -> dict:
+    """Latest tool part, latest agent text and tool counts for a session.
+
+    Returns {} on any problem (no id, missing/locked/corrupt DB, malformed
+    rows); the caller then falls back to the plain single-line format.
+    """
+    out: dict = {}
+    if not session_id:
+        return out
+    try:
+        with sqlite3.connect(f"file:{config.OPENCODE_DB}?mode=ro", timeout=2) as db:
+            rows = db.execute(
+                "SELECT type, data FROM session_part "
+                "WHERE session_id = ? AND type IN ('tool', 'text') "
+                "ORDER BY ordinal DESC LIMIT 60",
+                (session_id,),
+            ).fetchall()
+            counts = db.execute(
+                "SELECT COUNT(*), "
+                "COALESCE(SUM(json_extract(data, '$.state.status') = 'error'), 0) "
+                "FROM session_part WHERE session_id = ? AND type = 'tool'",
+                (session_id,),
+            ).fetchone()
+    except Exception:
+        return out
+    try:
+        for ptype, raw in rows:
+            part = json.loads(raw)
+            if not isinstance(part, dict):
+                continue
+            if ptype == "tool" and "tool" not in out:
+                out["tool"] = part
+            elif ptype == "text" and "text" not in out and part.get("text"):
+                out["text"] = part["text"]
+            if "tool" in out and "text" in out:
+                break
+        out["tool_total"] = int(counts[0] or 0)
+        out["tool_errors"] = int(counts[1] or 0)
+    except Exception:
+        return out
+    return out
+
+
 def _watch_line(run) -> str:
-    return i18n.t("cmd.watch_line", **_watch_fields(run))
+    """The /watch heartbeat body: run head + what the agent is doing now +
+    its last progress text + tool counts. Falls back to the plain single
+    line when the database gives nothing (session not seen yet, DB down)."""
+    base = {
+        "dur": fmt_dur(time.monotonic() - run.started_at),
+        "proj": run.project or i18n.t("cmd.name_not_selected"),
+        "sid": run.session_id or "(new)",
+    }
+    extra = _watch_extra(run.session_id or "")
+    tool = extra.get("tool")
+    text = extra.get("text")
+    if not tool and not text:
+        return i18n.t("cmd.watch_line",
+                       event=run.last_event or i18n.t("cmd.watch_thinking"),
+                       **base)
+    lines = [i18n.t("cmd.watch_head", dur=base["dur"], proj=base["proj"])]
+    if tool:
+        name = str(tool.get("name") or "?")
+        state = tool.get("state")
+        state = state if isinstance(state, dict) else {}
+        status = str(state.get("status") or "")
+        inp = state.get("input")
+        inp = inp if isinstance(inp, dict) else {}
+        cmd = inp.get("command")
+        if status == "running":
+            shown = _one_line(_mask_secrets(str(cmd)), _WATCH_TOOL_LIMIT) if cmd else ""
+            tinfo = tool.get("time")
+            tinfo = tinfo if isinstance(tinfo, dict) else {}
+            created = tinfo.get("created")
+            dur = fmt_dur(max(0.0, (time.time() * 1000 - created) / 1000.0)) \
+                if isinstance(created, (int, float)) else ""
+            lines.append(i18n.t("cmd.watch_now_running",
+                                tool=name, dur=dur, cmd=shown))
+        else:
+            lines.append(i18n.t("cmd.watch_last_done", tool=name)
+                         if not status else
+                         i18n.t("cmd.watch_last_done_status", tool=name,
+                                 status=i18n.t(_TOOL_STATUS_KEY.get(
+                                     status, "cmd.watch_status_completed"))))
+    if text:
+        lines.append(i18n.t("cmd.watch_progress",
+                            text=_one_line(_mask_secrets(str(text)),
+                                           _WATCH_TEXT_LIMIT)))
+    lines.append(i18n.t("cmd.watch_counts", n=extra.get("tool_total", 0),
+                        m=extra.get("tool_errors", 0), sid=base["sid"]))
+    return "\n".join(lines)
 
 
 async def _watch_loop(run):

@@ -204,5 +204,14 @@
   "cmd.watch_off": "Watching disabled.",
   "cmd.watch_thinking": "agent is thinking",
   "cmd.watch_line": "⏳ Running {dur} | Project: {proj} | Last tool: {event} | Session: {sid}",
+  "cmd.watch_head": "⏳ Running {dur} | Project: {proj}",
+  "cmd.watch_now_running": "Now: {tool} ({dur}): {cmd}",
+  "cmd.watch_last_done": "Last tool: {tool}",
+  "cmd.watch_last_done_status": "Last tool: {tool} ({status})",
+  "cmd.watch_status_running": "running",
+  "cmd.watch_status_completed": "completed",
+  "cmd.watch_status_error": "error",
+  "cmd.watch_progress": "Agent progress: {text}",
+  "cmd.watch_counts": "Tools: {n}, errors: {m} | Session: {sid}",
   "cmd.status_run": "Running: {dur} | Last tool: {event} | Session: {sid}"
 }
