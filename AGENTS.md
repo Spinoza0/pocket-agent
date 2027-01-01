@@ -436,13 +436,24 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 
 ### Library — Kurigram, NOT the official Pyrogram
 
-- The package is **kurigram**, installed from the `main` branch:
-  `kurigram @ git+https://github.com/kurigram-org/kurigram.git@main`
+- The package is **kurigram**, pinned to a COMMIT — `requirements.txt` carries
+  `git+https://github.com/kurigram-org/kurigram.git@d5f3bd82...` — NOT the
+  floating `@main`. Reason (issue 2027-01-01): the "Layer 239" schema update
+  on main broke the package — `raw/base/__init__.py` imports `.model` but
+  `raw/base/model.py` is missing (and on current main `raw/__init__.py`
+  imports `types/functions/base/all`, none of which exist anymore), so
+  `import pyrogram` died at launch and the service crash-looped on every
+  fresh install. The pinned commit is the last one verified in production
+  (0.29.0 ran on it; MTProxy present). Before re-pinning: install the new
+  main into a scratch venv, check `import pyrogram` AND
+  `from pyrogram.connection.proxy import MTProxy`, then update the pin in
+  `requirements.txt` + this file together.
 - Requires **Python >=3.10** (the venv is currently on **3.14**). Won't install on 3.9.
 - Internally it's called `pyrogram` — imports stay `from pyrogram import ...`.
 - **Do NOT install the wheel `kurigram>=2.2.25`**: the release has **no** native
   MTProto-proxy support (only `tg://socks`). Native `tg://proxy?...secret=ee`
-  (FakeTLS, SNI) — **only in the `main` branch**. Check:
+  (FakeTLS, SNI) — **only in the git `main` branch** (the pinned commit above
+  is on main). Check:
   `from pyrogram.connection.proxy import MTProxy`.
 
 ### Telegram proxy (MTProxy / Web proxy) — no proxy-bridge
