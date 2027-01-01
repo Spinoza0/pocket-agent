@@ -108,11 +108,15 @@ def _try_create_lock() -> bool:
         if _grab():
             return True
         # The lock exists. If its pid is dead — it's stale; remove and re-take it.
+        # An empty or unreadable lock is treated as stale too (observed
+        # 2027-01-01: a restart raced the old instance's cleanup and the new
+        # one blocked on a lock nobody owned). The steal window is a few
+        # microseconds — the real concurrent start still blocks below.
         try:
             owner = int(_LOCK_FILE.read_text().strip())
         except (OSError, ValueError):
-            owner = 0  # unreadable — assume stale, let the process check decide
-        if owner and not _pid_alive(owner):
+            owner = 0
+        if owner == 0 or not _pid_alive(owner):
             try:
                 _LOCK_FILE.unlink(missing_ok=True)
             except OSError:
