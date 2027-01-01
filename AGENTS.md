@@ -428,24 +428,27 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
   (`session delete`) because opencode sessions are immutable — `handle_clear`
   returns an EMPTY result on purpose, and the handlers turn an empty /clear
   answer into `handlers.clear_done_prompt`.
-- UNIFIED ATTACHMENT RULE (0.31.1, owner spec after a full attachment-type
-  matrix run 2027-01-01): the agent model takes TEXT and IMAGES only — so
-  IMAGES go as files (opencode `--file` / claude `@path`), EVERYTHING ELSE
-  (video/audio/pdf/archives/unknown) is excluded from the file channel and
-  listed in the prompt text with a per-type processing hint
-  (`backends._attachment_manual_note`, shared by both backends; classification
-  by extension, case-insensitive — `.jpg`/`.jpeg` are one format). Why,
-  verified against opencode v2.7.0 + gufo: it checks each `--file`'s type
-  against the model capabilities and injects
-  `ERROR: Cannot read <f> (this model does not support X input). Inform the
-  user.` for video/audio/pdf (the gufo config declares
+- UNIFIED ATTACHMENT RULE (0.31.1/0.31.2, owner spec after a full
+  attachment-type matrix run 2027-01-01): the agent model takes TEXT and
+  IMAGES only — so IMAGES go as files (opencode `--file` / claude `@path`),
+  EVERYTHING ELSE (video/audio/pdf/archives/unknown) is excluded from the file
+  channel and listed in the prompt text as a MINIMAL CONTRACT: path + size,
+  nothing more (`backends._attachment_manual_note`, shared by both backends;
+  classification by extension, case-insensitive — `.jpg`/`.jpeg` are one
+  format). The processing METHOD is deliberately NOT in the note — the agent
+  works it out itself from its own tools and the user's config prompts (the
+  matrix showed self-navigation in every video/audio case; hardcoded ffmpeg/
+  STT recipes would leak one platform's setup into a public repo — owner
+  rule). Why the file channel is excluded, verified against opencode v2.7.0 +
+  gufo: it checks each `--file`'s type against the model capabilities and
+  injects `ERROR: Cannot read <f> (this model does not support X input).
+  Inform the user.` for video/audio/pdf (the gufo config declares
   `capabilities.input = ["text","image"]`), and silently DROPS some types
   (zip — the agent saw no attachment at all and had to discover the file by
-  listing the directory); with the file excluded, the agent gets the path +
-  hint and goes straight to ffmpeg/STT/pdftotext. Files over 10 MiB are
-  excluded by size too (`backends._OPENCODE_FILE_MAX_BYTES` — the CLI rejects
-  them with exit 1, "Cannot attach ... file larger than 10 MiB", issue seen
-  2026-12-31; that path keeps its own note with size + "shell tools").
+  listing the directory). Files over 10 MiB are excluded by size too
+  (`backends._OPENCODE_FILE_MAX_BYTES` — the CLI rejects them with exit 1,
+  "Cannot attach ... file larger than 10 MiB", issue seen 2026-12-31; that
+  path keeps its own note, same minimal shape: path + size, no recipes).
   COUPLING WARNING: the CLI has NO capabilities query (`opencode models`
   prints ids only) — the extension lists in `backends.py` must be kept in sync
   with `capabilities.input` of the active model in `~/.config/opencode/opencode.jsonc`

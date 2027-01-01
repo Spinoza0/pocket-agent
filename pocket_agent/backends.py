@@ -74,7 +74,9 @@ def _system_prompt() -> str:
 #   - claude forwards the file, but the model still cannot see/hear video or
 #     audio, so the agent decodes them with shell tools anyway.
 # One rule for both backends: IMAGES go as files (the model sees them),
-# EVERYTHING ELSE goes as a prompt-text reference with a per-type hint.
+# EVERYTHING ELSE goes as a prompt-text reference (path + size) — the
+# processing METHOD is left to the agent (platform-specific; the matrix
+# showed it works out the method on its own in every video/audio case).
 _IMAGE_EXTS = frozenset({".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp"})
 _VIDEO_EXTS = frozenset({".mp4", ".mov", ".mkv", ".webm", ".avi", ".3gp", ".m4v"})
 _AUDIO_EXTS = frozenset({".ogg", ".opus", ".mp3", ".wav", ".m4a", ".flac", ".aac", ".amr"})
@@ -87,42 +89,22 @@ def _is_image(p: Path) -> bool:
 def _attachment_manual_note(paths: list[Path]) -> str:
     """The prompt block for attachments NOT passed as files (everything except
     images). Agent-facing technical text (like _opencode_oversized_note) — no
-    locale keys, one default. Each file carries its size (when stat works) and
-    a type-specific processing hint, so the agent goes straight to the right
-    tool instead of receiving an "unsupported input" error from the CLI.
-    """
-    hints = {
-        "video": ("video — the model cannot take video: extract frames "
-                  "(e.g. ffmpeg -vf fps=1/2 f%02d.png), read the images, and "
-                  "transcribe the audio track (STT) if there is one"),
-        "audio": ("audio — the model cannot hear audio: transcribe it with "
-                  "your STT tool and answer from the text"),
-        "pdf": ("document — read it yourself (pdftotext or the Read tool; "
-                "scanned pages: pdftoppm to images, then read them)"),
-    }
+    locale keys, one default. Minimal contract only: the file was NOT attached,
+    here is its path and size, process it from disk yourself. The processing
+    METHOD is deliberately left out — it is platform- and user-specific (the
+    agent has its own tools and the user's global AGENTS.md; hardcoding ffmpeg/
+    STT recipes here would leak one platform's setup into a public repo), and
+    the attachment-type matrix (2027-01-01) showed the agent works out the
+    method on its own in every video/audio case."""
     lines = []
     for p in paths:
-        ext = p.suffix.lower()
-        if ext in _VIDEO_EXTS:
-            kind = "video"
-        elif ext in _AUDIO_EXTS:
-            kind = "audio"
-        elif ext == ".pdf":
-            kind = "pdf"
-        else:
-            kind = None
-        hint = hints.get(
-            kind,
-            "unknown type — identify it (file command) and read it with "
-            "suitable tools (archives: unzip -l first, then extract)",
-        )
         try:
-            size = f", {p.stat().st_size / (1024 * 1024):.1f} MiB"
+            size = f" ({p.stat().st_size / (1024 * 1024):.1f} MiB)"
         except OSError:
             size = ""
-        lines.append(f"- {p} ({ext.lstrip('.') or 'no extension'}{size}): {hint}")
-    return ("[Attachments NOT passed as files — the model takes text and "
-            "images only; process each yourself from disk:]\n" + "\n".join(lines))
+        lines.append(f"- {p}{size}")
+    return ("[Attachments NOT passed as files — process each yourself from "
+            "disk:]\n" + "\n".join(lines))
 
 
 # ---------------------------------------------------------------------------
@@ -295,12 +277,14 @@ def _opencode_oversized_note(paths: list[Path]) -> str:
     """The prompt block listing the attachments too large for --file.
 
     Agent-facing technical text (like ATTACHMENT_SYSTEM_PROMPT) — no locale
-    keys, one default.
+    keys, one default. Minimal contract only: the file is NOT attached, here
+    is its path and size — the processing METHOD is left to the agent (it has
+    its own tools and the user's config prompts; hardcoding recipes here would
+    leak one platform's setup into a public repo).
     """
     lines = [f"- {p} ({p.stat().st_size / (1024 * 1024):.1f} MiB)" for p in paths]
     return ("[Large attachments — over the 10 MiB file limit, NOT passed as "
-            "files. They are in your working directory; read them yourself "
-            "with shell tools (ffprobe, ffmpeg, image tools):\n"
+            "files; they are in your working directory, read them yourself:\n"
             + "\n".join(lines))
 
 
