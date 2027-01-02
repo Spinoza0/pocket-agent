@@ -842,13 +842,17 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                 # A markers-only answer has nothing to say — the files speak for
                 # themselves, so no text message (not even a bare "🤖 ") goes out.
                 _nsent = await _send_split(message, text, cwd=str(project))
-                notify_payload = {"text": text, "paths": attach_paths, "sent": _nsent}
+                notify_payload = {"text": text,
+                                   "paths": _existing_attachment_paths(project, attach_paths),
+                                   "sent": _nsent}
             if not run.stop_requested or _clean_answer:
                 await _send_result_attachments(client, message, attach_paths, project)
                 if attach_paths and notify_payload is None:
                     # Markers-only answer: the files ARE the delivery — the
-                    # notification lists them without a text part.
-                    notify_payload = {"text": "", "paths": attach_paths, "sent": None}
+                    # notification carries them without a text part.
+                    notify_payload = {"text": "",
+                                       "paths": _existing_attachment_paths(project, attach_paths),
+                                       "sent": None}
             await _cleanup_busy()
         except FileNotFoundError as e:
             await _cleanup_busy()
@@ -883,6 +887,17 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             run.watch_task.cancel()
         await _delete_watch_msg(run)
         lock.release()
+        # The requester DM notification — after the lock is released (a hung
+        # notification cannot delay the next run in this chat) but BEFORE the
+        # auto-delete below: the notification delivers the files themselves, so
+        # they must still exist on disk. Bounded by notify's own wait_for.
+        if notify_payload is not None:
+            await notify.notify_run(
+                message,
+                notify_payload.get("text") or "",
+                notify_payload.get("paths") or [],
+                sent=notify_payload.get("sent"),
+            )
         # Auto-delete the attachments. If AUTO_DELETE_ATTACH is off — we do NOT
         # delete: the files stay in the project, cleaned manually via /clearattach.
         if config.AUTO_DELETE_ATTACH:
@@ -897,15 +912,21 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                     attach_dir.rmdir()
             except Exception:
                 pass
-        # The requester DM notification — LAST in the finally: a hung notification
-        # (bounded by notify's own wait_for) must not delay the shutdown steps.
-        if notify_payload is not None:
-            await notify.notify_run(
-                message,
-                notify_payload.get("text") or "",
-                notify_payload.get("paths") or [],
-                sent=notify_payload.get("sent"),
-            )
+
+
+def _existing_attachment_paths(project: Path, attach_paths):
+    """Resolve marker paths to the existing ones, as absolute path strings.
+
+    The DM notification delivers the files THEMSELVES (owner spec), so each
+    marker path gets the same resolution + existence check the chat delivery
+    uses; unresolvable (escaping the working dir) or missing paths drop out.
+    """
+    out = []
+    for raw in attach_paths or []:
+        p = _resolve_attachment_path(project, raw)
+        if p is not None and p.is_file():
+            out.append(str(p))
+    return out
 
 
 def _resolve_attachment_path(project: Path, raw: str):

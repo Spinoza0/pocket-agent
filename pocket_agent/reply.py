@@ -319,7 +319,7 @@ def _transcode_video_note(path, side: int) -> str | None:
         return None
 
 
-async def _send_attachment(client, message: Message, path):
+async def _send_attachment(client, message: Message, path, chat_id=None):
     """Send a result file back to Telegram, choosing the method by extension.
 
     Uses the same retry mechanism as text (transient Telegram errors). Returns
@@ -328,6 +328,10 @@ async def _send_attachment(client, message: Message, path):
 
     _run_with_retry returns the sent Message on success, or None when every
     attempt failed — so we map it to (success -> None, failure -> error text).
+
+    chat_id overrides the send target — the DM notification reuses this whole
+    mechanism to deliver the same file into the requester's private chat.
+    Without it the file goes to message.chat.
     """
     kind = _attachment_kind(str(path))
     note_meta: tuple[int, int] | None = None
@@ -357,7 +361,8 @@ async def _send_attachment(client, message: Message, path):
     async def _once():
         nonlocal last_err
         try:
-            return await _send_attachment_once(client, message, send_path, kind, note_meta)
+            return await _send_attachment_once(client, message, send_path, kind,
+                                                note_meta, chat_id=chat_id)
         except Exception as e:  # keep the real reason for the failure report
             last_err = e
             raise
@@ -383,15 +388,20 @@ async def _send_attachment(client, message: Message, path):
 
 
 async def _send_attachment_once(client, message: Message, path, kind: str,
-                                 note_meta: tuple[int, int] | None = None):
+                                 note_meta: tuple[int, int] | None = None,
+                                 chat_id=None):
     """The actual Pyrogram send for one attachment. Raises on error (retried).
 
     Every send carries the _BOT_EMOJI caption — the same marker text replies
     get, so a file sent by the bot is never mistaken for a human's. Exception:
     a video note has NO caption field in Telegram, so its marker lives in the
     text reply that accompanies it.
+
+    chat_id overrides the target chat (the DM notification); without it the
+    file goes to message.chat.
     """
-    chat_id = message.chat.id
+    if chat_id is None:
+        chat_id = message.chat.id
     if kind == "photo":
         sent = await client.send_photo(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "video":

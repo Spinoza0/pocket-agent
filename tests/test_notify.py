@@ -1,14 +1,17 @@
 """Tests for the DM notifications (notify.py) and the _send_split return.
 
-Pure logic only: body assembly, recipient resolution, chunking, error handling.
-The full handler wiring (fire-once in the finally block) is integration-level —
-manual.
+Pure logic: body assembly, recipient resolution, chunking, error handling,
+file delivery to the requester. The full handler wiring (fire-once in the
+finally block) is integration-level — manual.
 """
 
 import asyncio
 import io
+import os
+import tempfile
 import unittest
 from contextlib import redirect_stderr
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -134,6 +137,71 @@ class TestNotifyRun(unittest.TestCase):
         with mock.patch.object(notify, "_NOTIFY_TIMEOUT", 0.2), \
              self.assertLogs("pocket_agent", level="WARNING"):
             asyncio.run(notify.notify_run(_message(), "x"))  # must not raise
+
+    def test_files_delivered_to_the_requester(self):
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+            f.write(b"fake-png")
+            tmp = f.name
+        self.addCleanup(os.unlink, tmp)
+        with mock.patch.object(notify, "_send_attachment",
+                               mock.AsyncMock()) as sa:
+            asyncio.run(notify.notify_run(_message(), "Готово.", [tmp]))
+        sa.assert_awaited_once()
+        args, kwargs = sa.await_args.args, sa.await_args.kwargs
+        self.assertEqual(args[2], tmp)            # the file itself
+        self.assertEqual(kwargs.get("chat_id"), REQUESTER_ID)  # into the DM
+
+    def test_missing_file_skipped(self):
+        # A marker path that resolves to nothing must not be sent — and must
+        # not break the notification either.
+        with mock.patch.object(notify, "_send_attachment",
+                               mock.AsyncMock()) as sa:
+            asyncio.run(notify.notify_run(
+                _message(), "Готово.", ["/nonexistent/no_such_file.png"]))
+        sa.assert_not_awaited()
+
+    def test_file_send_failure_does_not_break_run(self):
+        with tempfile.NamedTemporaryFile(suffix=".pdf", delete=False) as f:
+            f.write(b"%PDF fake")
+            tmp = f.name
+        self.addCleanup(os.unlink, tmp)
+        with mock.patch.object(notify, "_send_attachment",
+                               side_effect=RuntimeError("upload exploded")), \
+             self.assertLogs("pocket_agent", level="WARNING"):
+            asyncio.run(notify.notify_run(_message(), "Готово.", [tmp]))
+            # The text notification still went out despite the file failure.
+        self.client.send_message.assert_awaited()
+
+    def test_peer_invalid_skips_files(self):
+        # If the DM is unreachable (no /start), the uploads would fail too —
+        # skip them instead of burning N retries per file.
+        self.client.send_message.side_effect = RuntimeError(
+            "[400 PEER_ID_INVALID] - The peer ID is invalid.")
+        with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
+            f.write(b"x")
+            tmp = f.name
+        self.addCleanup(os.unlink, tmp)
+        with mock.patch.object(notify, "_send_attachment",
+                               mock.AsyncMock()) as sa, redirect_stderr(io.StringIO()):
+            asyncio.run(notify.notify_run(_message(), "x", [tmp]))
+        sa.assert_not_awaited()
+
+
+class TestExistingAttachmentPaths(unittest.TestCase):
+    """handlers._existing_attachment_paths — resolve + filter for the DM send."""
+
+    def test_keeps_existing_drops_missing_and_escapes(self):
+        from pocket_agent.handlers import _existing_attachment_paths
+        with tempfile.TemporaryDirectory() as d:
+            proj = Path(d) / "project"
+            proj.mkdir()
+            (proj / "ok.png").write_bytes(b"x")
+            got = _existing_attachment_paths(proj, [
+                "ok.png",                    # exists → kept
+                "gone.png",                 # missing → dropped
+                "../outside.txt",           # escapes the dir → dropped
+            ])
+        self.assertEqual(got, [str(proj / "ok.png")])
 
 
 class TestSendSplitReturn(unittest.TestCase):
