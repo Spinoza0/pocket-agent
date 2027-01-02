@@ -12,6 +12,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Optional
 
+from pyrogram.enums import ChatType
 from pyrogram.types import Message
 
 from . import config, i18n, notify
@@ -454,7 +455,11 @@ async def on_notify_message(client, message: Message):
 
     Text only for now (owner decision): an attachment gets a hint, not a run.
     """
-    if message.chat.type != "private":
+    # NB: kurigram's Chat.type is an ENUM, not a string — comparing with
+    # "private" would never match and would silently drop every message.
+    # BOT is accepted too: both denote a private conversation (a chat whose
+    # peer is a bot account); groups/supergroups/channels stay out.
+    if message.chat.type not in (ChatType.PRIVATE, ChatType.BOT):
         return
     if getattr(message, "outgoing", False):
         return  # a message the notify bot itself sent — never a request
