@@ -28,7 +28,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(PROJECT_ROOT))
 
-from pocket_agent import handlers, i18n, notify, reply, sessions  # noqa: E402
+from pocket_agent import handlers, notify, reply, sessions  # noqa: E402
 from pocket_agent.backends import AgentResult  # noqa: E402
 from pyrogram.enums import ChatType  # noqa: E402
 
@@ -107,12 +107,14 @@ class TestOnNotifyMessageGates(unittest.TestCase):
         self.on_all.assert_not_awaited()
         self.reply_mock.assert_not_awaited()
 
-    def test_attachment_gets_hint_not_a_run(self):
+    def test_attachment_routes_to_the_regular_pipeline(self):
+        # Owner reversed the text-only decision (2027-01-02): an attachment
+        # in the notify DM goes through the full regular pipeline — no hint,
+        # no special gate; on_all_message classifies and buffers it.
         asyncio.run(handlers.on_notify_message(MagicMock(), _msg(attach=True)))
-        self.reply_mock.assert_awaited_once()
-        self.assertIn(i18n.t("handlers.notify_attach_hint"),
-                      self.reply_mock.call_args.args[1])
-        self.on_all.assert_not_awaited()
+        self.on_all.assert_awaited_once()
+        self.assertFalse(self.on_all.call_args.kwargs.get("chat_check", True))
+        self.reply_mock.assert_not_awaited()
 
     def test_allowed_text_routes_without_chat_check(self):
         asyncio.run(handlers.on_notify_message(MagicMock(), _msg()))

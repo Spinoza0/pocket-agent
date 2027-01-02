@@ -652,6 +652,14 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   with a warning, so nothing is lost. `ATTACHMENT_SYSTEM_PROMPT` carries a
   short hint so the agent produces a square short mp4 (480–640 px) when asked
   for a video note.
+- **Voice fallback (v1.1.2):** a recipient's privacy settings can forbid voice
+  messages from a bot (`400 VOICE_MESSAGES_FORBIDDEN` — seen 2027-01-02 on the
+  notify-bot DM: the 📎 file list arrived, the file itself did not).
+  `_send_attachment_once` now catches any `send_voice` failure and re-sends the
+  SAME file as a regular document (no such restriction), with a warning. The
+  file is never lost to a voice-specific rejection. The owner can still relax
+  the privacy setting (Settings → Privacy → Voice Messages) to get true voice
+  bubbles instead of documents.
 
 ### DM run-result notifications (notify.py)
 
@@ -693,22 +701,23 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   too). The notify client is NO LONGER send-only — see the input channel below.
 - INPUT CHANNEL (owner spec, 2027-01-02): the notify bot's PRIVATE chat is a
   second way to talk to the agent. `client.main()` registers
-  `handlers.on_notify_message` on it; the wrapper gates (private chats only,
-  not the bot's own outgoing messages, `_is_allowed_user` — silent for
-  strangers), answers an attachment with `handlers.notify_attach_hint`
-  (text-only for now — owner decision), then sets the `sessions`
-  notify-context flag and delegates to `on_all_message(client, message,
-  chat_check=False)` — the user-only restriction semantics of the @helpbot
-  route (the notify chat id equals the user id; `ALLOWED_CHAT_IDS` would
-  otherwise demand it listed). Everything downstream is the regular pipeline:
-  buffering window, per-chat lock, commands, the answer goes back through
-  `message.reply_text` — i.e. FROM the notify bot INTO the same DM, no extra
-  wiring. The context flag (a ContextVar — asyncio tasks copy it on creation,
-  so it survives into the background run task) does two jobs: the session key
-  gets the `":notify"` suffix (separate conversation from Saved Messages),
-  and `_run_and_reply`'s finally SKIPS `notify.notify_run` — the requester is
-  already reading that chat, the 🔔 duplicate would be noise. The flag is
-  restored in the wrapper's `finally`.
+  `handlers.on_notify_message` on it; the wrapper gates (private chats only —
+  NOTE the enum comparison, see the pitfall below — not the bot's own outgoing
+  messages, `_is_allowed_user` — silent for strangers), then sets the
+  `sessions` notify-context flag and delegates to `on_all_message(client,
+  message, chat_check=False)` — the user-only restriction semantics of the
+  @helpbot route (the notify chat id equals the user id; `ALLOWED_CHAT_IDS`
+  would otherwise demand it listed). Everything downstream is the regular
+  pipeline: buffering window, per-chat lock, commands, the FULL attachment
+  matrix (owner reversed the text-only decision the same day) — downloads go
+  through `message.download`, i.e. VIA THE NOTIFY CLIENT, which owns the
+  message; the answer goes back through `message.reply_text` — i.e. FROM the
+  notify bot INTO the same DM, no extra wiring. The context flag (a ContextVar
+  — asyncio tasks copy it on creation, so it survives into the background run
+  task) does two jobs: the session key gets the `":notify"` suffix (separate
+  conversation from Saved Messages), and `_run_and_reply`'s finally SKIPS
+  `notify.notify_run` — the requester is already reading that chat, the 🔔
+  duplicate would be noise. The flag is restored in the wrapper's `finally`.
 - NAMESPACED REGISTERS (consequence of the same chat-id equality): the
   redelivery guard (`reply.mark_seen`) and the anti-loop register
   (`register_sent`/`is_bot_message`) key on `(client namespace, chat_id,
@@ -716,7 +725,7 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   Without it a notify-DM message could match a userbot register entry with
   the same (chat_id, message_id) — the notify chat id equals the user id.
 - TESTED: `tests/test_notify_chat.py` (session key suffixes, the wrapper
-  gates — group/outgoing/stranger/attachment hint/`chat_check=False`,
+  gates — group/outgoing/stranger/attachment routing/`chat_check=False`,
   context set+restore, the notify-skip gate in `_run_and_reply` both ways,
   the namespaced registers) + the updated key-shape assertions in
   `test_bot_sent_register.py` / `test_message_dedup.py`. The live handler

@@ -453,7 +453,13 @@ async def on_notify_message(client, message: Message):
     channels would share one conversation) and NO 🔔 DM notification — the
     result already lands in the chat the requester is reading.
 
-    Text only for now (owner decision): an attachment gets a hint, not a run.
+    Attachments are the full regular pipeline (owner reversed the
+    text-only decision, 2027-01-02): `on_all_message` classifies them, the
+    flush downloads them VIA THE NOTIFY CLIENT (`message.download` — the
+    message carries its own client) into the project's attach folder, and
+    the result files come back to the same DM. A voice rejected by the
+    recipient's privacy (VOICE_MESSAGES_FORBIDDEN) falls back to a document
+    inside `_send_attachment_once`.
     """
     # NB: kurigram's Chat.type is an ENUM, not a string — comparing with
     # "private" would never match and would silently drop every message.
@@ -465,9 +471,6 @@ async def on_notify_message(client, message: Message):
         return  # a message the notify bot itself sent — never a request
     if not _is_allowed_user(_author(message)):
         return  # silent: strangers get no answer and no noise
-    if _has_any_attach(message):
-        await _reply(message, i18n.t("handlers.notify_attach_hint"))
-        return
     set_notify_context(True)
     try:
         # chat_check=False: the chat id of a notify DM equals the user id, and
