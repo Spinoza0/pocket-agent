@@ -49,17 +49,18 @@ class TestSentRegister(unittest.TestCase):
     def test_ttl_prune(self):
         m = _msg(7)
         reply.register_sent(m)
-        # Age the entry beyond the TTL.
-        reply._BOT_SENT[(100, 7)] = time.time() - reply._SENT_TTL - 10
+        # Age the entry beyond the TTL. Key shape: (client_namespace, chat_id,
+        # message_id) — 0 = the message carries no _client (a test double).
+        reply._BOT_SENT[(0, 100, 7)] = time.time() - reply._SENT_TTL - 10
         reply.register_sent(_msg(8))  # this triggers the prune
-        self.assertNotIn((100, 7), reply._BOT_SENT)
-        self.assertIn((100, 8), reply._BOT_SENT)
+        self.assertNotIn((0, 100, 7), reply._BOT_SENT)
+        self.assertIn((0, 100, 8), reply._BOT_SENT)
 
     def test_fresh_entry_kept(self):
         m = _msg(9)
         reply.register_sent(m)
         reply.register_sent(_msg(10))
-        self.assertIn((100, 9), reply._BOT_SENT)
+        self.assertIn((0, 100, 9), reply._BOT_SENT)
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_loggin
 from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
 from .process import _active_tasks, acquire_single_instance
-from .handlers import on_all_message
+from .handlers import on_all_message, on_notify_message
 
 
 def _restore_terminal() -> None:
@@ -172,9 +172,10 @@ def _build_notify_client(use_proxy: bool) -> Client:
     A bot account needs no phone number; the app-level API_ID/API_HASH are
     reused from the userbot config — kurigram requires them for a fresh
     session handshake even for bots. Same proxy and single-worker discipline
-    as the userbot client. SEND-ONLY: no message handlers are registered on
-    it — it only writes the run-result notifications to the requesters' DMs
-    (see notify.py).
+    as the userbot client. DUAL PURPOSE: it writes the run-result
+    notifications to the requesters' DMs (notify.py) AND receives messages
+    typed into its private chat — that chat is a second input channel for
+    the agent (on_notify_message in handlers.py; owner spec, 2027-01-02).
     """
     return Client(
         name="pocket-agent-notify",
@@ -467,6 +468,10 @@ async def main():
     if config.NOTIFY_BOT_TOKEN:
         try:
             notify_app = _build_notify_client(use_proxy)
+            # The notify bot's private chat is a second input channel: the
+            # messages typed there run the agent (on_notify_message gates by
+            # user, answers in the same chat and suppresses the 🔔 duplicate).
+            notify_app.on_message(filters.all & ~filters.service)(on_notify_message)
             await _start_with_retry(notify_app)
             notify.set_client(notify_app)
             log_line(i18n.t("client.notify_started"))

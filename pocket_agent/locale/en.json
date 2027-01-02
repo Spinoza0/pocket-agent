@@ -51,6 +51,7 @@
   "handlers.sandbox_create_fail": "⚠️ Could not create the sandbox folder: {path}",
   "handlers.no_project": "No active project. Choose: /list or /new <name>",
   "handlers.forwarded_command_hint": "⚠️ Forwarded command — not executed. Commands run only when typed directly by an allowed account.",
+  "handlers.notify_attach_hint": "📎 Files are not accepted in this chat yet — send the file in the main bot chat, or ask here in text.",
   "handlers.busy": "Thinking...",
   "handlers.queued": "⏳ In queue — the previous run in this chat is still working.",
   "handlers.switch_notify": "⚠️ The model is not responding — switching to the fallback argument set.",
