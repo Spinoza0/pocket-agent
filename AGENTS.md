@@ -553,6 +553,17 @@ Calling with `quote=True/False` gives:
 `TypeError: Message.reply() got an unexpected keyword argument 'quote'`.
 All `quote=` in `reply_text` must be removed.
 
+### Kurigram `Chat.type` is an ENUM, not a string
+
+`message.chat.type` is a `pyrogram.enums.ChatType` member — a plain Enum, so
+`ChatType.PRIVATE == "private"` is **False**. Compare against enum members
+(`in (ChatType.PRIVATE, ChatType.BOT)` / `is`), never bare strings. Incident
+2027-01-02: the notify-DM gate compared with the string `"private"` and
+silently dropped EVERY message (no error, no answer); the unit tests passed
+because their message mocks carried the convenient bare string. Lesson: a test
+mock must reproduce the library's REAL types, not a simplified stand-in —
+otherwise the suite is blind to exactly the bug it was written for.
+
 ### Message filter — `filters.all`, not `filters.incoming`
 
 - In **Saved Messages** your own messages come as `incoming`.
