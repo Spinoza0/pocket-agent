@@ -570,6 +570,19 @@ because their message mocks carried the convenient bare string. Lesson: a test
 mock must reproduce the library's REAL types, not a simplified stand-in —
 otherwise the suite is blind to exactly the bug it was written for.
 
+### A merged PR's head ref is FROZEN — rewriting history does not clean PR pages
+
+`refs/pull/N/head` is pinned to the original branch tip at merge time.
+Incident 2027-01-02: after `git filter-branch` cleaned the `Co-Authored-By:
+Claude` trailer from `main`, the old PR pages still showed it. Verified
+experimentally on PR #93: recreating the head branch (plain push AND
+force-push of a fully rewritten commit chain) does NOT move the ref; direct
+pushes to `refs/pull/N/head` are rejected ("deny updating a hidden ref");
+`gh pr reopen/close` fails ("already merged"). So PR-page history stays
+dirty forever — only `main`, tags, releases and the contributor graph can be
+cleaned. Don't waste time on PR refs; clean `main` + tags and accept the PR
+archive as-is.
+
 ### Message filter — `filters.all`, not `filters.incoming`
 
 - In **Saved Messages** your own messages come as `incoming`.
