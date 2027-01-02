@@ -41,6 +41,7 @@ Telegram account  (userbot)
 - **Foreign commands do not run** — bot commands execute only when typed directly by an allowed account. Forwards are labeled with the original author; a caption you add to a forwarded post is treated as yours.
 - **Author identification** — every prompt carries a `[Message from: ..., OWNER]` header, so owner-only rules in `AGENT_SYSTEM_PROMPT` apply reliably.
 - **Run-result notifications** — a finished run is duplicated into the REQUESTER's private chat by a second, ordinary bot (`NOTIFY_BOT_TOKEN`): the chat name, the full answer, the attached files themselves and a link back. Bot messages push a notification; the userbot's own sends don't. Each requester presses /start to that bot once; command replies and hints stay silent.
+- **Chatting through the notification bot** — the notification bot's private chat is a second input channel: a message typed there runs the agent, and the answer comes back into the SAME chat — no 🔔 duplicate, you are already there. The conversation keeps its OWN session per user (separate from Saved Messages). Text only for now: a file gets a hint, not a run. Access follows `ALLOWED_USERS`.
 
 ## Install and setup
 

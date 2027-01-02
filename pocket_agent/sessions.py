@@ -14,11 +14,31 @@ from __future__ import annotations
 import json
 import re
 import time
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Dict, Optional
 
 from . import config
+
+# The notify bot's DM is a second input channel for the same agent (owner
+# spec, 2027-01-02). A Telegram private chat with the notify bot carries the
+# SAME chat id as the user's Saved Messages (chat.id == user.id), so without
+# a marker the two channels would share one session key and one conversation.
+# The wrapper that receives a notify-DM message sets this flag for the whole
+# dispatch; asyncio tasks copy the context on creation, so the flag survives
+# into the background run task. Key suffix ":notify" keeps the channels apart.
+_NOTIFY_CTX: ContextVar[bool] = ContextVar("notify_context", default=False)
+
+
+def set_notify_context(value: bool) -> None:
+    """Mark the current dispatch as (or back to) the notify-bot DM channel."""
+    _NOTIFY_CTX.set(value)
+
+
+def in_notify_context() -> bool:
+    """Whether the current dispatch came through the notify bot's DM."""
+    return _NOTIFY_CTX.get()
 
 
 def session_key(chat_id: int, sandbox: bool = False) -> str:
@@ -26,9 +46,13 @@ def session_key(chat_id: int, sandbox: bool = False) -> str:
 
     Sandbox (@helpbot) runs work in a different directory but must NOT resume
     the chat's regular conversation (and vice versa) — they get a separate key.
-    Legacy keys without the suffix belong to the regular context.
+    A notify-bot DM gets ":notify" on top of the same rules (its chat id
+    equals the user id, i.e. the Saved Messages key). Legacy keys without the
+    suffix belong to the regular context.
     """
     base = str(chat_id)
+    if _NOTIFY_CTX.get():
+        base += ":notify"
     return f"{base}:sandbox" if sandbox else base
 
 

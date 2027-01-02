@@ -51,10 +51,11 @@ class TestMarkSeen(unittest.TestCase):
 
     def test_ttl_prune(self):
         reply.mark_seen(_msg(7))
-        reply._SEEN_INCOMING[(99, 7)] = time.time() - reply._SENT_TTL - 10
+        # Key shape: (client_namespace, chat_id, message_id) — 0 = no _client.
+        reply._SEEN_INCOMING[(0, 99, 7)] = time.time() - reply._SENT_TTL - 10
         reply.mark_seen(_msg(8))  # this triggers the prune
-        self.assertNotIn((99, 7), reply._SEEN_INCOMING)
-        self.assertIn((99, 8), reply._SEEN_INCOMING)
+        self.assertNotIn((0, 99, 7), reply._SEEN_INCOMING)
+        self.assertIn((0, 99, 8), reply._SEEN_INCOMING)
 
 
 class TestDuplicateSkipped(unittest.TestCase):
