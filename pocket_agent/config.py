@@ -97,6 +97,15 @@ API_HASH: str = os.getenv("API_HASH", "")
 # Phone number of the account the bot runs under (format +7XXXXXXXXXX)
 PHONE: str = os.getenv("PHONE", "")
 
+# The notification bot: an ordinary SECOND bot account that duplicates the
+# asynchronous run results into the private chat of each REQUESTER — the
+# userbot's own-account sends carry no push notification, the bot's DM does.
+# Each requester must press /start to this bot once. Empty or unset — the
+# notification client is NOT started at all. Token: @BotFather. Lives in
+# secrets.env alongside API_ID/API_HASH — those app-level values are reused
+# for the bot's MTProto handshake (kurigram requires them for a fresh session).
+NOTIFY_BOT_TOKEN: str = os.getenv("NOTIFY_BOT_TOKEN", "")
+
 # MTProto client session file name (the .session is stored in DATA_DIR)
 SESSION_NAME: str = os.getenv("SESSION_NAME", "pocket-agent")
 

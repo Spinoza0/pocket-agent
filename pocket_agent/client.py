@@ -13,7 +13,7 @@ from pyrogram import raw
 from pyrogram.errors import AuthKeyUnregistered, SessionPasswordNeeded
 from pyrogram.types import PhoneNumberAuthenticationSettings
 
-from . import access, config, i18n, log
+from . import access, config, i18n, log, notify
 from .log import log_line, parse_log_level, parse_no_proxy, setup_journal_logging
 from .attach import _fmt_bytes, sweep_old_attachments
 from .errors import _friendly
@@ -164,6 +164,27 @@ def _build_client(use_proxy: bool = True) -> Client:
         _sms_first_send_phone_number_code, client
     )
     return client
+
+
+def _build_notify_client(use_proxy: bool) -> Client:
+    """The notification bot client: token-only sign-in.
+
+    A bot account needs no phone number; the app-level API_ID/API_HASH are
+    reused from the userbot config — kurigram requires them for a fresh
+    session handshake even for bots. Same proxy and single-worker discipline
+    as the userbot client. SEND-ONLY: no message handlers are registered on
+    it — it only writes the run-result notifications to the requesters' DMs
+    (see notify.py).
+    """
+    return Client(
+        name="pocket-agent-notify",
+        workdir=str(config.DATA_DIR),
+        bot_token=config.NOTIFY_BOT_TOKEN,
+        api_id=config.API_ID,
+        api_hash=config.API_HASH,
+        proxy=(config.PROXY or None) if use_proxy else None,
+        workers=1,
+    )
 
 
 async def _with_timeout(coro, timeout):
@@ -439,6 +460,23 @@ async def main():
     if sys.stderr.isatty():
         log_line(i18n.t("client.stop_hint"))
 
+    # The notification bot: a SECOND client that starts ONLY when
+    # NOTIFY_BOT_TOKEN is set (no token — no client, no notifications). A failed
+    # start is non-fatal: the main bot keeps working exactly as before.
+    notify_app = None
+    if config.NOTIFY_BOT_TOKEN:
+        try:
+            notify_app = _build_notify_client(use_proxy)
+            await _start_with_retry(notify_app)
+            notify.set_client(notify_app)
+            log_line(i18n.t("client.notify_started"))
+        except Exception as e:
+            notify_app = None
+            logger.warning("Notify bot failed to start: %s", _friendly(str(e)))
+            log_line(i18n.t("client.notify_start_failed", friendly=_friendly(str(e))))
+    else:
+        log_line(i18n.t("client.notify_disabled"))
+
     # Background attachment cleanup (no-op when ATTACH_MAX_AGE_HOURS <= 0).
     stop = asyncio.Event()
     sweep_task = asyncio.create_task(_attach_sweep_loop(stop))
@@ -453,3 +491,8 @@ async def main():
         # event loop while those tasks are alive, and Ctrl+C "doesn't work".
         logger.info("Bot stopped")
         await _shutdown(app)
+        if notify_app is not None:
+            try:
+                await notify_app.stop()
+            except Exception:
+                logger.warning("Notify bot shutdown error", exc_info=True)
