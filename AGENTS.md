@@ -633,6 +633,41 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   short hint so the agent produces a square short mp4 (480–640 px) when asked
   for a video note.
 
+### DM run-result notifications (notify.py)
+
+- `NOTIFY_BOT_TOKEN` (secrets.env) — an ordinary SECOND bot account that
+  duplicates asynchronous run results into the PRIVATE CHAT OF THE REQUESTER.
+  The userbot's own-account sends (🤖) carry no push notification; bot messages
+  do. Empty/unset — the notification client is NOT started at all
+  (`client.main()` gates on it; a failed start is non-fatal — the main bot keeps
+  working).
+- RECIPIENT = the requester (`message.from_user.id`), NEVER the service owner —
+  each user is notified only about their own runs. A message without a visible
+  author (channel post) gets no notification. The requester must have pressed
+  /start to the notification bot once — otherwise Telegram answers
+  `PEER_ID_INVALID`; that is warned ONCE PER USER (a per-message warning would
+  be noise) and the run proceeds unaffected.
+- ASYNCHRONOUS RUNS ONLY: `handlers._run_and_reply` collects what reached the
+  chat into `notify_payload` at every final delivery point (answer, stop report,
+  alt_fail, the FileNotFoundError/ValueError/generic-Exception paths, and the
+  markers-only case where the files ARE the delivery) and fires `notify.notify_run`
+  EXACTLY ONCE in its `finally` block — the LAST step, so a hung notification
+  (bounded by its own `wait_for`) cannot delay the shutdown steps above it. A
+  cancelled run (/kill) leaves the payload None — whoever pressed it already
+  knows. Command replies (/list, /status, ...), hints and the "Thinking..."
+  indicator are synchronous/transient — they stay silent.
+- The notification body: header (chat name) + a `t.me/c/<id>/<msg_id>` link for
+  SUPERGROUPS (-100 chats) only + the full answer text (split at the 4000-char
+  limit by the shared `_split_text`) + the attachment file list.
+- `reply._send_split` now RETURNS the first sent message (or None) — the
+  notification link points at it. The notification bot client is SEND-ONLY
+  (no handlers); `_build_notify_client` reuses the userbot's API_ID/API_HASH for
+  the MTProto handshake (kurigram requires them for a bot too).
+- TESTED: `tests/test_notify.py` (body assembly, recipient resolution per
+  author, chunking, no-author skip, PEER_ID_INVALID once-per-user, hang bound,
+  generic error swallow) + `_send_split` return. The fire-once handler wiring is
+  integration-level — manual.
+
 ### Background attachment cleanup (age-based)
 
 - `ATTACH_MAX_AGE_HOURS` (config, default `24`, in HOURS; `0`/empty = disabled) —

@@ -14,7 +14,7 @@ from typing import Optional
 
 from pyrogram.types import Message
 
-from . import config, i18n
+from . import config, i18n, notify
 
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
@@ -665,6 +665,12 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         busy_done = True
         await _delete_busy(client, busy_chat, busy_msg_id)
 
+    # One DM notification per run (notify.py): what reached this chat. Every
+    # final delivery point below records its payload; it is fired exactly once
+    # in the finally block. A cancelled run (/kill) leaves it None — whoever
+    # pressed the button already knows.
+    notify_payload: dict | None = None
+
     # If the user replied to a message — feed the quoted content (text + the
     # quoted attachments) to the agent along with the user's own text. The reply
     # context is prepended to the prompt; the quoted files are downloaded into
@@ -794,7 +800,9 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
             # otherwise it reads as a single failure of the base set.
             if (was_on_alt and switch_notified and not run.stop_requested
                     and _is_model_unavailable(result)):
-                await _send_with_retry(message, i18n.t("handlers.alt_fail"))
+                _ntext = i18n.t("handlers.alt_fail")
+                _nsent = await _send_with_retry(message, _ntext)
+                notify_payload = {"text": _ntext, "paths": [], "sent": _nsent}
             # A model/wrapper error (went down, returned is_error) — the text
             # goes to Telegram as-is so the user sees the reason, and the event
             # lands in the service journal for diagnostics.
@@ -826,31 +834,41 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                               and (result.text or "").strip()
                               and not _is_run_error(result))
             if run.stop_requested and not _clean_answer:
-                await _send_with_retry(
-                    message,
-                    i18n.t("cmd.stop_done",
-                            secs=fmt_dur(time.monotonic() - run.started_at)),
-                )
+                _ntext = i18n.t("cmd.stop_done",
+                                 secs=fmt_dur(time.monotonic() - run.started_at))
+                _nsent = await _send_with_retry(message, _ntext)
+                notify_payload = {"text": _ntext, "paths": [], "sent": _nsent}
             elif text:
                 # A markers-only answer has nothing to say — the files speak for
                 # themselves, so no text message (not even a bare "🤖 ") goes out.
-                await _send_split(message, text, cwd=str(project))
+                _nsent = await _send_split(message, text, cwd=str(project))
+                notify_payload = {"text": text, "paths": attach_paths, "sent": _nsent}
             if not run.stop_requested or _clean_answer:
                 await _send_result_attachments(client, message, attach_paths, project)
+                if attach_paths and notify_payload is None:
+                    # Markers-only answer: the files ARE the delivery — the
+                    # notification lists them without a text part.
+                    notify_payload = {"text": "", "paths": attach_paths, "sent": None}
             await _cleanup_busy()
         except FileNotFoundError as e:
             await _cleanup_busy()
-            await _send_with_retry(message, str(e), cwd=str(project))
+            _ntext = str(e)
+            _nsent = await _send_with_retry(message, _ntext, cwd=str(project))
+            notify_payload = {"text": _ntext, "paths": [], "sent": _nsent}
         except ValueError as e:
             await _cleanup_busy()
-            await _send_with_retry(message, str(e), cwd=str(project))
+            _ntext = str(e)
+            _nsent = await _send_with_retry(message, _ntext, cwd=str(project))
+            notify_payload = {"text": _ntext, "paths": [], "sent": _nsent}
         except asyncio.CancelledError:
             # The task was cancelled (command /kill) — remove "Thinking..." and propagate.
             await _cleanup_busy()
             raise
         except Exception as e:
             await _cleanup_busy()
-            await _send_with_retry(message, i18n.t("handlers.error", e=e))
+            _ntext = i18n.t("handlers.error", e=e)
+            _nsent = await _send_with_retry(message, _ntext, cwd=str(project))
+            notify_payload = {"text": _ntext, "paths": [], "sent": _nsent}
     finally:
         # Safety net: any error path that skipped the explicit _cleanup_busy
         # above still removes the indicator (a no-op when already cleaned).
@@ -879,6 +897,15 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
                     attach_dir.rmdir()
             except Exception:
                 pass
+        # The requester DM notification — LAST in the finally: a hung notification
+        # (bounded by notify's own wait_for) must not delay the shutdown steps.
+        if notify_payload is not None:
+            await notify.notify_run(
+                message,
+                notify_payload.get("text") or "",
+                notify_payload.get("paths") or [],
+                sent=notify_payload.get("sent"),
+            )
 
 
 def _resolve_attachment_path(project: Path, raw: str):
