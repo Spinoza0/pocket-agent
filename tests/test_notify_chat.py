@@ -30,9 +30,10 @@ sys.path.insert(0, str(PROJECT_ROOT))
 
 from pocket_agent import handlers, i18n, notify, reply, sessions  # noqa: E402
 from pocket_agent.backends import AgentResult  # noqa: E402
+from pyrogram.enums import ChatType  # noqa: E402
 
 
-def _msg(chat_type="private", outgoing=False, attach=False):
+def _msg(chat_type=ChatType.PRIVATE, outgoing=False, attach=False):
     m = SimpleNamespace(
         id=5,
         chat=SimpleNamespace(id=42, type=chat_type),
@@ -79,8 +80,22 @@ class TestOnNotifyMessageGates(unittest.TestCase):
         self.addCleanup(self._reply.stop)
 
     def test_group_chat_ignored(self):
-        asyncio.run(handlers.on_notify_message(MagicMock(), _msg(chat_type="group")))
+        asyncio.run(handlers.on_notify_message(MagicMock(), _msg(chat_type=ChatType.GROUP)))
         self.on_all.assert_not_awaited()
+
+    def test_string_chat_type_is_not_enough(self):
+        # Regression: kurigram's Chat.type is an ENUM — a message carrying the
+        # bare string "private" (the old buggy comparison) must be rejected,
+        # not silently processed as a private chat.
+        asyncio.run(handlers.on_notify_message(
+            MagicMock(), _msg(chat_type="private")))
+        self.on_all.assert_not_awaited()
+
+    def test_bot_chat_type_accepted(self):
+        # A private chat whose peer parses as ChatType.BOT is still private.
+        asyncio.run(handlers.on_notify_message(
+            MagicMock(), _msg(chat_type=ChatType.BOT)))
+        self.on_all.assert_awaited_once()
 
     def test_bot_own_message_ignored(self):
         asyncio.run(handlers.on_notify_message(MagicMock(), _msg(outgoing=True)))
