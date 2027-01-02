@@ -191,9 +191,16 @@ async def _send_split(message: Message, text: str, attempts: int | None = None, 
 
     Used when the agent's answer is longer than the Telegram limit: instead of
     truncating, the full text is delivered in chunks.
+
+    Returns the FIRST sent message (or None if every attempt failed) — the
+    notification link points at it.
     """
+    first = None
     for chunk in _split_text(text):
-        await _send_with_retry(message, chunk, attempts, delay, cwd)
+        sent = await _send_with_retry(message, chunk, attempts, delay, cwd)
+        if first is None and sent is not None:
+            first = sent
+    return first
 
 
 async def _send_with_retry(message: Message, text: str, attempts: int | None = None, delay: float | None = None, cwd: str = ""):
