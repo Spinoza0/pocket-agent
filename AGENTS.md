@@ -22,7 +22,10 @@ message) belongs in a code span, never as running text.
 Verify before publishing — both commands must print NOTHING:
 
 ```bash
-gh release view <tag> -R Spinoza0/pocket-agent --json title,body -q '.title + .body' | grep -P "\p{Cyrillic}"
+gh release view <tag> -R Spinoza0/pocket-agent --json name,body -q '.name + .body' | grep -P "\p{Cyrillic}"
+# NB: the release field is "name" — "--json title" errors out (Unknown JSON
+# field), stdout stays empty and the gate passes falsely. Watch for the error
+# line on stderr.
 gh pr view <n> -R Spinoza0/pocket-agent --json title,body -q '.title + .body' | grep -P "\p{Cyrillic}"
 ```
 
