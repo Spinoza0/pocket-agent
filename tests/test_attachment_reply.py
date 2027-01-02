@@ -148,16 +148,32 @@ class TestSendAttachment(unittest.TestCase):
 
     def test_failure_logs_real_reason(self):
         # The exact Telegram/API reason (currently swallowed into a generic error)
-        # must be logged so a rejected file is diagnosable.
+        # must be logged so a rejected file is diagnosable. Both the voice send
+        # and the document fallback fail here, so no file reaches Telegram.
         import pocket_agent.reply as rp
         client = mock.AsyncMock()
         client.send_voice = mock.AsyncMock(side_effect=RuntimeError("VOICE_MESSAGE_TOO_BIG"))
+        client.send_document = mock.AsyncMock(side_effect=RuntimeError("VOICE_MESSAGE_TOO_BIG"))
         path = Path("/tmp/a.ogg")
         with mock.patch.object(rp.config, "MESSAGE_RETRY_LIMIT", 1):
             with self.assertLogs("pocket_agent", level="WARNING") as cm:
                 err = self._run(_send_attachment(client, self._message(), path))
         self.assertIsInstance(err, str)
         self.assertTrue(any("VOICE_MESSAGE_TOO_BIG" in m for m in cm.output))
+
+    def test_voice_forbidden_falls_back_to_document(self):
+        # Owner's privacy settings can forbid voice messages (400
+        # VOICE_MESSAGES_FORBIDDEN — seen 2027-01-02: the notify-DM file list
+        # arrived, the file itself did not). The send must fall back to a
+        # regular document instead of losing the file.
+        client = mock.AsyncMock()
+        client.send_voice = mock.AsyncMock(
+            side_effect=RuntimeError("VOICE_MESSAGES_FORBIDDEN"))
+        path = Path("/tmp/a.ogg")
+        self.assertIsNone(self._run(_send_attachment(client, self._message(), path)))
+        client.send_voice.assert_awaited_once()
+        client.send_document.assert_awaited_once_with(
+            123, str(path), caption="🤖")
 
 
 def _ffprobe_json(width: int, height: int, duration: str,
