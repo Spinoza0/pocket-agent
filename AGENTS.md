@@ -651,21 +651,31 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   chat into `notify_payload` at every final delivery point (answer, stop report,
   alt_fail, the FileNotFoundError/ValueError/generic-Exception paths, and the
   markers-only case where the files ARE the delivery) and fires `notify.notify_run`
-  EXACTLY ONCE in its `finally` block — the LAST step, so a hung notification
-  (bounded by its own `wait_for`) cannot delay the shutdown steps above it. A
-  cancelled run (/kill) leaves the payload None — whoever pressed it already
-  knows. Command replies (/list, /status, ...), hints and the "Thinking..."
-  indicator are synchronous/transient — they stay silent.
+  EXACTLY ONCE in its `finally` block — after `lock.release()` (a hung
+  notification cannot delay the next run in the chat) but BEFORE the
+  `AUTO_DELETE_ATTACH` cleanup: the notification delivers the files THEMSELVES
+  (owner spec, 2027-01-02), so they must still exist on disk. Bounded by
+  notify's own `wait_for`. A cancelled run (/kill) leaves the payload None —
+  whoever pressed it already knows. Command replies (/list, /status, ...), hints
+  and the "Thinking..." indicator are synchronous/transient — they stay silent.
 - The notification body: header (chat name) + a `t.me/c/<id>/<msg_id>` link for
   SUPERGROUPS (-100 chats) only + the full answer text (split at the 4000-char
-  limit by the shared `_split_text`) + the attachment file list.
+  limit by the shared `_split_text`) + the attachment file list + the files
+  themselves. `handlers._existing_attachment_paths` resolves the marker paths
+  (same resolution + existence check as the chat delivery) and `notify._send_files`
+  sends each through the shared `reply._send_attachment` with a new `chat_id=`
+  override targeting the requester's DM — per-file `wait_for` bound, best
+  effort, skipped entirely when the text send hit `PEER_ID_INVALID` (the
+  uploads would fail too).
 - `reply._send_split` now RETURNS the first sent message (or None) — the
   notification link points at it. The notification bot client is SEND-ONLY
   (no handlers); `_build_notify_client` reuses the userbot's API_ID/API_HASH for
   the MTProto handshake (kurigram requires them for a bot too).
 - TESTED: `tests/test_notify.py` (body assembly, recipient resolution per
-  author, chunking, no-author skip, PEER_ID_INVALID once-per-user, hang bound,
-  generic error swallow) + `_send_split` return. The fire-once handler wiring is
+  author, chunking, no-author skip, PEER_ID_INVALID once-per-user + file skip,
+  hang bound, generic error swallow, file delivery to the requester, missing
+  file skip) + `_send_split` return + `handlers._existing_attachment_paths`
+  (existing kept, missing/escaping dropped). The fire-once handler wiring is
   integration-level — manual.
 
 ### Background attachment cleanup (age-based)
