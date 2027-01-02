@@ -458,8 +458,10 @@ async def on_notify_message(client, message: Message):
     flush downloads them VIA THE NOTIFY CLIENT (`message.download` — the
     message carries its own client) into the project's attach folder, and
     the result files come back to the same DM. A voice rejected by the
-    recipient's privacy (VOICE_MESSAGES_FORBIDDEN) falls back to a document
-    inside `_send_attachment_once`.
+    recipient's privacy (VOICE_MESSAGES_FORBIDDEN) falls back voice → audio
+    → document inside `_send_attachment_once` (the same .ogg was refused as
+    voice AND document but accepted as audio — voice privacy gates the voice
+    message type only).
     """
     # NB: kurigram's Chat.type is an ENUM, not a string — comparing with
     # "private" would never match and would silently drop every message.

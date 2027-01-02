@@ -652,14 +652,15 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   with a warning, so nothing is lost. `ATTACHMENT_SYSTEM_PROMPT` carries a
   short hint so the agent produces a square short mp4 (480–640 px) when asked
   for a video note.
-- **Voice fallback (v1.1.2):** a recipient's privacy settings can forbid voice
-  messages from a bot (`400 VOICE_MESSAGES_FORBIDDEN` — seen 2027-01-02 on the
-  notify-bot DM: the 📎 file list arrived, the file itself did not).
-  `_send_attachment_once` now catches any `send_voice` failure and re-sends the
-  SAME file as a regular document (no such restriction), with a warning. The
-  file is never lost to a voice-specific rejection. The owner can still relax
-  the privacy setting (Settings → Privacy → Voice Messages) to get true voice
-  bubbles instead of documents.
+- **Voice fallback (v1.2.1):** recipients can forbid voice messages from a
+  bot (`400 VOICE_MESSAGES_FORBIDDEN` — seen 2027-01-02 on the notify-bot
+  DM: the 📎 file list arrived, the file itself did not). Empirical probe
+  that same day: the SAME .ogg was refused as voice AND as document, but
+  accepted as audio — voice privacy gates the voice message TYPE only.
+  `_send_attachment_once` therefore falls back voice → audio → document,
+  each step with a warning; the file is never lost to a voice-specific
+  rejection. The owner can still relax the privacy setting
+  (Settings → Privacy → Voice Messages) to get true voice bubbles.
 
 ### DM run-result notifications (notify.py)
 

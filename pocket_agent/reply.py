@@ -430,13 +430,18 @@ async def _send_attachment_once(client, message: Message, path, kind: str,
         try:
             sent = await client.send_voice(chat_id, str(path), caption=_BOT_EMOJI)
         except Exception as e:
-            # The recipient's privacy settings can forbid voice messages
-            # (400 VOICE_MESSAGES_FORBIDDEN — seen 2027-01-02 on the
-            # notify-bot DM: the file list arrived, the file itself did
-            # not). A regular document carries no such restriction —
-            # deliver it that way instead of losing the file.
-            logger.warning("voice send failed (%r), falling back to document", e)
-            sent = await client.send_document(chat_id, str(path), caption=_BOT_EMOJI)
+            # Two rejections seen on 2027-01-02 (notify-bot DM): the same
+            # .ogg was refused as voice AND as document, but accepted as
+            # audio — voice privacy gates the voice message TYPE only.
+            # Fallback chain: audio (a different message type, verified to
+            # pass), then a plain document as last resort.
+            logger.warning("voice send failed (%r), falling back to audio", e)
+            try:
+                sent = await client.send_audio(chat_id, str(path), caption=_BOT_EMOJI)
+            except Exception as e2:
+                logger.warning("audio send failed (%r), falling back to document", e2)
+                sent = await client.send_document(
+                    chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "audio":
         sent = await client.send_audio(chat_id, str(path), caption=_BOT_EMOJI)
     else:
