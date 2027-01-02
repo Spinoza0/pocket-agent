@@ -155,12 +155,15 @@ below) in the same branch/PR that also holds the change, following the branch+PR
 workflow — don't bump it separately after the merge. A merged feature/fix PR must
 carry a version bump; the initial commit sets the starting version.
 
-### Release (tag + GitHub Release) — on command
+### Release (tag + GitHub Release) — ONLY on the maintainer's direct command
 
-Bumping `BOT_VERSION` happens on every PR, but creating the git **tag** and the
-**GitHub Release** is done only when the maintainer asks (releases may batch
-several PRs). The release step below describes how to create it when asked. So a
-bumped `main` does not automatically get a tag/release on every merge.
+Bumping `BOT_VERSION` happens on every PR, but the release itself — git **tag**,
+**GitHub Release**, **tap formula update**, **`brew upgrade` + service restart**
+— happens **only after the maintainer explicitly says so**. Never release
+automatically: not after a PR merge, not as the final step of a feature flow,
+not "because the version was bumped". A bumped `main` stays untagged until the
+command arrives; several PRs may be batched into one release. Steps 6–8 below
+are executed only on that command.
 
 ### Release notes style
 
