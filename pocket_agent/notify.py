@@ -28,13 +28,18 @@ from pathlib import Path
 
 from . import i18n
 from .log import log_line
-from .reply import _split_text
+from .reply import _send_attachment, _split_text
 
 logger = logging.getLogger("pocket_agent")
 
 # A hung notification must not delay the run's shutdown steps. Same pattern as
 # the busy indicator's wait_for.
 _NOTIFY_TIMEOUT = 15
+
+# File uploads are slower than text (large files through a proxy take minutes);
+# each file gets its own generous bound, so one hung upload cannot swallow the
+# whole notification nor block the remaining files.
+_FILE_TIMEOUT = 120
 
 _CLIENT = None               # the notification bot's kurigram Client (None = off)
 _PEER_WARNED_USERS: set = set()  # PEER_ID_INVALID is reported once per user
@@ -106,6 +111,29 @@ def _report_failure(user_id, e: Exception) -> None:
     logger.warning("DM notification to user %s failed: %s", user_id, s[:200])
 
 
+async def _send_files(message, recipient: int, attach_paths) -> None:
+    """Deliver the run's files themselves to the requester's DM (owner spec).
+
+    The paths arrive already resolved to existing absolute paths (handlers
+    built the payload before any cleanup could remove them); the existence is
+    re-checked here so the module never trusts its caller. Each file goes
+    through the shared _send_attachment — the same kind detection, retries and
+    🤖 caption the chat delivery uses — targeting the requester instead of the
+    chat. Best effort: a failing file never breaks the others or the run.
+    """
+    for p in attach_paths or []:
+        if not Path(p).is_file():
+            continue
+        try:
+            await asyncio.wait_for(
+                _send_attachment(_CLIENT, message, p, chat_id=recipient),
+                timeout=_FILE_TIMEOUT)
+        except asyncio.TimeoutError:
+            logger.warning("DM notification file %s timed out", p)
+        except Exception as e:
+            logger.warning("DM notification file %s failed: %s", p, str(e)[:200])
+
+
 async def notify_run(message, text: str, attach_paths=(), sent=None) -> None:
     """Send the run result to the requester's DM. Best effort: never raises."""
     if _CLIENT is None:
@@ -116,8 +144,14 @@ async def notify_run(message, text: str, attach_paths=(), sent=None) -> None:
         # notify.
         return
     body = build_body(message, text, attach_paths, sent)
+    peer_invalid = False
     try:
         await asyncio.wait_for(_send_chunks(body, recipient),
                                timeout=_NOTIFY_TIMEOUT)
     except Exception as e:
         _report_failure(recipient, e)
+        peer_invalid = "PEER_ID_INVALID" in str(e)
+    if not peer_invalid:
+        # The files themselves, not just their names — but not when the DM is
+        # unreachable anyway (PEER_ID_INVALID): every upload would fail too.
+        await _send_files(message, recipient, attach_paths)
