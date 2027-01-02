@@ -324,7 +324,10 @@ Knowledge that saved a lot of debugging time. Don't repeat these mistakes.
 - Session continuation is per (chat, context): each Telegram chat continues the
   session stored in `state.json` (`UserState.chat_sessions`, keyed by
   `sessions.session_key(chat_id, sandbox)` — plain `chat_id` for regular runs,
-  `"<chat_id>:sandbox"` for @helpbot runs), so a sandbox question never resumes
+  `"<chat_id>:sandbox"` for @helpbot runs, `"<chat_id>:notify"` /
+  `"<chat_id>:notify:sandbox"` for the notification bot's DM channel — its
+  chat id equals the user id (the Saved Messages key), so the suffix is what
+  keeps the two channels apart), so a sandbox question never resumes
   the chat's regular conversation and vice versa; a chat+context without a
   stored session starts a new one, and `/clear`, `/switch`, `/new` forget that
   chat's session in the CURRENT context. Bot-started sessions stay visible in
@@ -671,9 +674,39 @@ ALLOWED_CHAT_IDS="123456789,-1234567890"
   effort, skipped entirely when the text send hit `PEER_ID_INVALID` (the
   uploads would fail too).
 - `reply._send_split` now RETURNS the first sent message (or None) — the
-  notification link points at it. The notification bot client is SEND-ONLY
-  (no handlers); `_build_notify_client` reuses the userbot's API_ID/API_HASH for
-  the MTProto handshake (kurigram requires them for a bot too).
+  notification link points at it. `_build_notify_client` reuses the userbot's
+  API_ID/API_HASH for the MTProto handshake (kurigram requires them for a bot
+  too). The notify client is NO LONGER send-only — see the input channel below.
+- INPUT CHANNEL (owner spec, 2027-01-02): the notify bot's PRIVATE chat is a
+  second way to talk to the agent. `client.main()` registers
+  `handlers.on_notify_message` on it; the wrapper gates (private chats only,
+  not the bot's own outgoing messages, `_is_allowed_user` — silent for
+  strangers), answers an attachment with `handlers.notify_attach_hint`
+  (text-only for now — owner decision), then sets the `sessions`
+  notify-context flag and delegates to `on_all_message(client, message,
+  chat_check=False)` — the user-only restriction semantics of the @helpbot
+  route (the notify chat id equals the user id; `ALLOWED_CHAT_IDS` would
+  otherwise demand it listed). Everything downstream is the regular pipeline:
+  buffering window, per-chat lock, commands, the answer goes back through
+  `message.reply_text` — i.e. FROM the notify bot INTO the same DM, no extra
+  wiring. The context flag (a ContextVar — asyncio tasks copy it on creation,
+  so it survives into the background run task) does two jobs: the session key
+  gets the `":notify"` suffix (separate conversation from Saved Messages),
+  and `_run_and_reply`'s finally SKIPS `notify.notify_run` — the requester is
+  already reading that chat, the 🔔 duplicate would be noise. The flag is
+  restored in the wrapper's `finally`.
+- NAMESPACED REGISTERS (consequence of the same chat-id equality): the
+  redelivery guard (`reply.mark_seen`) and the anti-loop register
+  (`register_sent`/`is_bot_message`) key on `(client namespace, chat_id,
+  message_id)` — the namespace is `id(message._client)`, 0 when absent.
+  Without it a notify-DM message could match a userbot register entry with
+  the same (chat_id, message_id) — the notify chat id equals the user id.
+- TESTED: `tests/test_notify_chat.py` (session key suffixes, the wrapper
+  gates — group/outgoing/stranger/attachment hint/`chat_check=False`,
+  context set+restore, the notify-skip gate in `_run_and_reply` both ways,
+  the namespaced registers) + the updated key-shape assertions in
+  `test_bot_sent_register.py` / `test_message_dedup.py`. The live handler
+  registration and a real DM round-trip are integration-level — manual.
 - TESTED: `tests/test_notify.py` (body assembly, recipient resolution per
   author, chunking, no-author skip, PEER_ID_INVALID once-per-user + file skip,
   hang bound, generic error swallow, file delivery to the requester, missing

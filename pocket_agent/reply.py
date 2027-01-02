@@ -27,20 +27,34 @@ _BOT_EMOJI = "🤖"
 # time, used by the anti-loop filter (on_all_message): an incoming outgoing
 # message whose id is here is the bot's own answer — not a request from the owner
 # (who shares the same account in a userbot), so we must not process it.
-# Key: (chat_id, message_id) — Telegram message ids are unique PER CHAT, so a
-# bare id would let chat A's bot message match chat B's incoming message and
-# silently swallow it. A TTL discards stale keys so the dict doesn't grow forever.
-_BOT_SENT: "dict[tuple[int, int], float]" = {}
+# Key: (namespace, chat_id, message_id) — Telegram message ids are unique PER
+# CHAT, so a bare id would let chat A's bot message match chat B's incoming
+# message and silently swallow it; the namespace (the receiving client's
+# identity) separates the two bot accounts of one installation — the notify
+# bot's private chat carries the same chat id as the user's Saved Messages, so
+# without it a notify-DM message could match a userbot register entry.
+# A TTL discards stale keys so the dict doesn't grow forever.
+_BOT_SENT: "dict[tuple, float]" = {}
 _SENT_TTL = 3600.0  # drop ids older than an hour
+
+
+def _msg_key(message) -> "tuple | None":
+    """(client namespace, chat_id, message_id) — None when an id is missing."""
+    mid = getattr(message, "id", None)
+    cid = getattr(getattr(message, "chat", None), "id", None)
+    if mid is None or cid is None:
+        return None
+    client = getattr(message, "_client", None)
+    ns = id(client) if client is not None else 0
+    return (ns, cid, mid)
 
 
 def register_sent(message: Message) -> None:
     """Remember the id of a message the bot just sent (for the anti-loop filter)."""
-    mid = getattr(message, "id", None)
-    cid = getattr(getattr(message, "chat", None), "id", None)
-    if mid is not None and cid is not None:
+    key = _msg_key(message)
+    if key is not None:
         _prune_sent()
-        _BOT_SENT[(cid, mid)] = time.time()
+        _BOT_SENT[key] = time.time()
 
 
 def _prune_sent() -> None:
@@ -52,30 +66,25 @@ def _prune_sent() -> None:
 
 
 def is_bot_message(message: Message) -> bool:
-    """Whether a message was sent by the bot itself (its (chat, id) is in the register)."""
-    mid = getattr(message, "id", None)
-    cid = getattr(getattr(message, "chat", None), "id", None)
-    if mid is None or cid is None:
-        return False
-    return (cid, mid) in _BOT_SENT
+    """Whether a message was sent by a bot of this installation (its key is in the register)."""
+    return _msg_key(message) in _BOT_SENT
 
 
 # Duplicate-delivery guard: Telegram may redeliver the same update after a
 # reconnect (the client's ack never reached the server), and processing the
-# message twice would mean two agent runs and two answers. Key: (chat_id,
-# message_id) — message ids are unique per chat. Same TTL as the sent register.
-_SEEN_INCOMING: "dict[tuple[int, int], float]" = {}
+# message twice would mean two agent runs and two answers. Key: the namespaced
+# _msg_key (see above) — message ids are unique per chat, and the namespace
+# separates the userbot's chats from the notify bot's DM (same chat id).
+_SEEN_INCOMING: "dict[tuple, float]" = {}
 
 
 def mark_seen(message: Message) -> bool:
     """Remember an incoming message id; True when it was already seen before
     (a redelivery — the caller should skip the message)."""
-    mid = getattr(message, "id", None)
-    cid = getattr(getattr(message, "chat", None), "id", None)
-    if mid is None or cid is None:
+    key = _msg_key(message)
+    if key is None:
         return False
     now = time.time()
-    key = (cid, mid)
     if key in _SEEN_INCOMING:
         return True
     stale = [k for k, ts in _SEEN_INCOMING.items() if now - ts > _SENT_TTL]

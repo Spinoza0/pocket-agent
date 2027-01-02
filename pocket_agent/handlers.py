@@ -18,7 +18,7 @@ from . import config, i18n, notify
 
 logger = logging.getLogger("pocket_agent")
 from .runner import run_agent
-from .sessions import session_key, store
+from .sessions import in_notify_context, session_key, set_notify_context, store
 from .access import _allowed, _author, _forward_author_allowed, _is_allowed_user, author_label
 from .process import (
     _active_tasks,
@@ -439,12 +439,50 @@ async def on_sandbox(client, message: Message):
         await on_chat(client, message, rest, sandbox=True)
 
 
-async def on_all_message(client, message: Message):
+async def on_notify_message(client, message: Message):
+    """The notify bot's private chat as a second input channel (owner spec,
+    2027-01-02): a message typed into the notification bot's DM runs the agent
+    exactly like a regular chat message.
+
+    The answer comes back into the SAME chat for free — every reply goes
+    through `message.reply_text`, and this message object belongs to the
+    notify client, so the reply is sent BY the notify bot INTO that DM. The
+    run gets its own session key ("<chat_id>:notify" — the notify chat id
+    equals the user id, i.e. the Saved Messages key, without a marker the two
+    channels would share one conversation) and NO 🔔 DM notification — the
+    result already lands in the chat the requester is reading.
+
+    Text only for now (owner decision): an attachment gets a hint, not a run.
+    """
+    if message.chat.type != "private":
+        return
+    if getattr(message, "outgoing", False):
+        return  # a message the notify bot itself sent — never a request
+    if not _is_allowed_user(_author(message)):
+        return  # silent: strangers get no answer and no noise
+    if _has_any_attach(message):
+        await _reply(message, i18n.t("handlers.notify_attach_hint"))
+        return
+    set_notify_context(True)
+    try:
+        # chat_check=False: the chat id of a notify DM equals the user id, and
+        # the user check above already passed — the same user-only restriction
+        # semantics as the @helpbot sandbox route (ALLOWED_CHAT_IDS would
+        # otherwise demand the user's id to be listed, which the Saved
+        # Messages channel requires but the notify channel need not).
+        await on_all_message(client, message, chat_check=False)
+    finally:
+        set_notify_context(False)
+
+
+async def on_all_message(client, message: Message, chat_check: bool = True):
     """Filter for all messages: access check + command interception.
 
     The bot answers ONLY in a specific chat (from ALLOWED_CHAT_IDS) and only if
     the sender is an allowed user (ALLOWED_USERS). Everything else (other chats,
-    foreign members) is silently ignored.
+    foreign members) is silently ignored. chat_check=False — the caller has
+    already restricted access by user only (the notify-bot DM route, the
+    @helpbot sandbox route checks the chat itself).
     """
     # Ignore the bot's OWN messages: in a userbot the bot and the owner are the
     # same account, so the owner's replies also come as outgoing. The register of
@@ -478,7 +516,7 @@ async def on_all_message(client, message: Message):
             return
         await on_sandbox(client, message)
         return
-    if not _allowed(user_id, message.chat.id):
+    if chat_check and not _allowed(user_id, message.chat.id):
         return
 
     g = getattr
@@ -891,7 +929,10 @@ async def _run_and_reply(client, message, st, prompt: str, image_paths, resume_s
         # notification cannot delay the next run in this chat) but BEFORE the
         # auto-delete below: the notification delivers the files themselves, so
         # they must still exist on disk. Bounded by notify's own wait_for.
-        if notify_payload is not None:
+        # Skipped for runs that ORIGINATED in the notify bot's DM — the
+        # requester is reading that chat and the answer already reached them
+        # there (owner spec, 2027-01-02).
+        if notify_payload is not None and not in_notify_context():
             await notify.notify_run(
                 message,
                 notify_payload.get("text") or "",
