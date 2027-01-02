@@ -72,6 +72,12 @@ If the output contains anything forbidden — **stop** and remove it from the in
 git reset <file>
 ```
 
+**No `Co-Authored-By` trailer.** Commit messages carry NO
+`Co-Authored-By: Claude <noreply@anthropic.com>` line (the maintainer asked
+for its removal 2027-01-02; the old history was rewritten with
+`git filter-branch` — Claude's trailer stripped, the owner's co-author lines
+kept). Do not add it to new commit messages or PR bodies either.
+
 ### 3. Check for secrets in ALL repository files
 Before pushing, run it over every file that will go into git:
 ```bash
