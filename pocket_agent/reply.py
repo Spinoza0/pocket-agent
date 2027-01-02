@@ -427,7 +427,16 @@ async def _send_attachment_once(client, message: Message, path, kind: str,
             logger.warning("video_note send failed (%r), falling back to video", e)
             sent = await client.send_video(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "voice":
-        sent = await client.send_voice(chat_id, str(path), caption=_BOT_EMOJI)
+        try:
+            sent = await client.send_voice(chat_id, str(path), caption=_BOT_EMOJI)
+        except Exception as e:
+            # The recipient's privacy settings can forbid voice messages
+            # (400 VOICE_MESSAGES_FORBIDDEN — seen 2027-01-02 on the
+            # notify-bot DM: the file list arrived, the file itself did
+            # not). A regular document carries no such restriction —
+            # deliver it that way instead of losing the file.
+            logger.warning("voice send failed (%r), falling back to document", e)
+            sent = await client.send_document(chat_id, str(path), caption=_BOT_EMOJI)
     elif kind == "audio":
         sent = await client.send_audio(chat_id, str(path), caption=_BOT_EMOJI)
     else:
