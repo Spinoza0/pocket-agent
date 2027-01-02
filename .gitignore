@@ -88,3 +88,6 @@ temp/
 # config.env.example — a public template without secrets.
 # Runtime attachments downloaded for agent runs
 .pocket_agent_attach/
+
+# kurigram appends unclassified RPC errors here at runtime
+unknown_errors.txt
